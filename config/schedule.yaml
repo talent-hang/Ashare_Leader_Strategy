@@ -1,0 +1,14 @@
+# 盘后自动化任务调度配置
+
+post_market:
+  task_name: "AShare_Leader_Cycle_PostMarket"
+  description: "每个工作日 16:00 自动采集 A 股涨跌停生态与局部1分钟分时，并生成龙头战法盘后复盘报告（非交易日自动跳过）"
+  # 触发时间（HH:MM，北京时间，避开15:30沪市盘后固定价格交易及刚收盘时的封单波动）
+  trigger_time: "16:00"
+  # 触发星期（MON,TUE,WED,THU,FRI）
+  days_of_week: ["MON", "TUE", "WED", "THU", "FRI"]
+  # 执行参数（--strict-today 确保法定节假日自动安全跳过）
+  extra_args:
+    - "--strict-today"
+  # 若 16:00 电脑处于休眠或关机状态，开机/唤醒后尽快补跑
+  start_when_available: true

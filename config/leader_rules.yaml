@@ -1,0 +1,35 @@
+# 板块内四类角色自动识别与选股过滤参数
+
+roles:
+  # 1. 连板总龙头（空间龙）
+  space_leader:
+    min_lb_days: 2                 # 至少 2 连板（启动首日例外：可由最高身位/最早封板暂代）
+    preferred_mv_min_yi: 25.0      # 偏好流通市值下限（亿）
+    preferred_mv_max_yi: 400.0     # 偏好流通市值上限（亿，兼容常山北明/拓维信息等大容量龙头）
+
+  # 2. 趋势中军（容量核心）
+  trend_pillar:
+    min_amount_yi: 25.0            # 最低成交额（亿），低于该值且非板块绝对前排不视为中军
+    min_mv_yi: 120.0               # 最低流通市值（亿）
+    top_n_per_theme: 2             # 每条主线最多标记前 N 只中军
+    weak_alert_pct: -5.0           # 昨日中军今日跌幅 <= -5% 触发“中军走弱/退潮预警”
+
+  # 3. 日内先锋（身位 / 助攻龙）
+  intraday_pioneer:
+    early_seal_time: "094500"      # 早盘极速封板时间阈值（HHMMSS，<= 09:45）
+    good_turnover_min_pct: 3.0     # 换手充分参考下限（%），区分纯无量一字通道板
+    max_open_times: 2              # 炸板次数上限
+
+  # 4. 补涨龙头（高低切换龙）
+  catchup_leader:
+    theme_min_age_days: 3          # 主线启动至少 N 天后（或处于高潮末端/分化期）才触发高低切补涨识别
+    min_lb_days: 1                 # 至少 1~3 板低位新起
+    max_lb_days: 4
+    max_prior_zt_5d: 1             # 前 5 个交易日涨停次数少（低位筹码干净）
+    max_mv_yi: 200.0               # 偏好中小盘弹性标
+
+# 退潮 / 亏钱效应预警阈值（监测昨日主线核心今日大面）
+risk_alerts:
+  core_big_loss_pct: -5.0          # 昨日主线核心股今日跌幅 <= -5% 计为大面
+  core_limit_down_pct: -9.5        # 跌停预警线
+  min_core_amount_yi: 15.0         # 核心大票成交额门槛（亿）

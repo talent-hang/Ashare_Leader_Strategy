@@ -1,0 +1,119 @@
+# 两阶段数据采集配置（日级生态粗筛 + 精细行业/概念聚合 + 局部按需 1 分钟分时）
+
+collector:
+  # 分时周期: "1" (1分钟) 或 "5" (5分钟)
+  intraday_period: "1"
+
+  # 分时数据源:
+  # - "sina": 新浪分钟接口（默认，速度快、支持沪深京及指数、不易触发东财 push2 限流）
+  # - "em_with_sina_fallback": 优先东财，触发限流自动降级到新浪
+  intraday_source: "sina"
+
+  # 单票分时抓取间隔（秒），温和限速防止高频请求被封 IP
+  request_interval_sec: 0.35
+
+  # 单接口失败最大重试次数与退避基数（秒）
+  max_retries: 3
+  retry_backoff_sec: 2.0
+
+  # 是否在主 Parquet 之外同步导出 CSV 供人工复盘/Excel 查看（默认关闭避免双份存储）
+  export_csv: false
+
+  # 阶段二：合并为单日 all_stocks_1m.parquet 后是否自动清理单票散文件
+  cleanup_shards_after_merge: true
+
+# 静态参考维表配置（data/reference/：股票代码/申万行业/概念归属，低频变化按月/季更新）
+taxonomy:
+  # 参考维表缓存有效期（天），默认 90 天（按季度全量刷新，未收录新股随时增量补齐）
+  cache_ttl_days: 90
+  # 增量查询单票 F10 间隔（秒）
+  request_interval_sec: 0.08
+  # 最新交易日是否拉取个股市场共识热词权重（用于区分“身兼多概念的股票到底在炒哪一个”）
+  fetch_hot_keywords_on_latest: true
+
+# 细分概念/主线题材粗筛规则（解决行业过粗、泛概念噪音问题）
+hot_concept:
+  # 成分股家数超过该阈值的概念自动标为“泛概念/大类行业”（如信创303只、人工智能1088只，不抢占细分题材榜首）
+  broad_max_constituents: 240
+  # 细分概念当日涨停达到该家数即进入热点观察
+  min_zt_count: 3
+  # 板块效应阈值（参考：>=5 只涨停，或小体量概念涨停密度 >= 5% 且 >=3 只）
+  sector_effect_zt_count: 5
+  sector_effect_ratio_pct: 5.0
+  # 主线级阈值（参考：>=10 只涨停且有连板梯队，或密度 >= 8% 且 >=6 只且有连板梯队）
+  mainline_zt_count: 10
+  mainline_ratio_pct: 8.0
+  # 伪主线/蹭概念防呆门槛：核心主驱动涨停数与纯度下限
+  min_core_zt_for_mainline: 3
+  min_purity_pct: 35.0
+  # 强制保留为“精准事件题材”的白名单（即使同花顺蹭概念塞进了几百只成分股，也保留在细分题材榜）
+  whitelist:
+    - "DeepSeek概念"
+    - "智谱AI概念"
+    - "AI智能体"
+    - "算力概念"
+    - "东数西算"
+    - "信创"
+    - "网络安全"
+    - "数据安全"
+    - "固态电池"
+    - "人形机器人"
+    - "低空经济"
+    - "商业航天"
+    - "光刻胶"
+    - "光刻机"
+    - "可控核聚变"
+    - "绿色电力"
+    - "风能"
+    - "电网概念"
+    - "智能电网"
+    - "储能概念"
+    - "充电桩"
+    - "特高压"
+    - "海南自贸"
+    - "自由贸易港"
+    - "免税概念"
+    - "特斯拉"
+  # 额外手动屏蔽的概念黑名单（按需补充）
+  blacklist: []
+
+# 热点行业粗筛条件（辅助观察：保留申万二级 + 新增申万三级细分行业）
+hot_sector:
+  min_zt_count: 3
+  top_ths_by_pct: 8
+  blacklist: []
+
+# 阶段二：局部按需分时抓取目标池构建规则
+target_pool:
+  include_zt_today: true         # 今日涨停池（优先级 1）
+  include_zb_today: true         # 今日炸板池（优先级 1）
+  include_dt_today: true         # 今日跌停池（优先级 1）
+  include_prev_zt: true          # 昨日涨停表现池（优先级 2：看承接/弱转强/大面）
+  include_lhb: false             # 是否把全部龙虎榜纳入（默认 false，只通过核心规则覆盖）
+  # 全市场高成交核心股（用于捕捉“趋势中军”与中军放量大面）
+  core_turnover_top_n: 40        # 全市场成交额前 N 名
+  core_turnover_min_yi: 20.0     # 最低成交额（亿元）
+  core_min_up_pct: 3.0           # 上涨入选门槛（%）
+  core_max_down_pct: -5.0        # 大跌入选门槛（%），用于监测中军走弱信号
+  # 20cm/30cm 弹性大涨标（创业板 300/301、科创板 688/689、北交所 4/8/92）
+  elastic_min_pct: 8.0           # 涨幅门槛（%）
+  elastic_min_turnover_yi: 3.0   # 最低成交额（亿元）
+  # 单日分时抓取股票数量上限（按优先级截断，防止普涨行情单日抓取失控）
+  max_intraday_stocks: 300
+
+# 核心大盘指数（用于判断大盘共振 / 逆势破局 / 两市成交额）
+indices:
+  - symbol: "sh000001"
+    name: "上证指数"
+  - symbol: "sz399001"
+    name: "深证成指"
+  - symbol: "sz399006"
+    name: "创业板指"
+  - symbol: "sh000852"
+    name: "中证1000"
+  - symbol: "sz399303"
+    name: "国证2000"
+  - symbol: "sh000688"
+    name: "科创50"
+  - symbol: "ths883418"
+    name: "微盘股指数"

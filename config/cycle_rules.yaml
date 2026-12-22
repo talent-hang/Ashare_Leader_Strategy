@@ -1,0 +1,151 @@
+# 情绪周期判定阈值与仓位映射配置
+# 两层结构：1) 全市场情绪周期（定总仓位）  2) 单一主线生命周期（定方向与角色操作）
+
+market_cycle:
+  # 情绪冰点阈值
+  ice_point:
+    max_zt_count: 45
+    min_dt_count: 25
+    max_prev_zt_avg_pct: -0.5
+
+  # 高潮期阈值
+  climax:
+    min_zt_count: 110
+    max_zb_rate_pct: 20.0
+    min_prev_zt_avg_pct: 3.5
+
+  # 退潮期阈值（满足任一强退潮条件或组合条件）
+  ebb:
+    min_dt_count: 20
+    max_prev_zt_avg_pct: -1.5
+    min_zb_rate_pct: 38.0
+    max_promo_1to2_pct: 12.0
+
+  # 分化期阈值
+  divergence:
+    min_zb_rate_pct: 28.0
+    min_dt_count: 10
+    max_promo_1to2_pct: 18.0
+
+  # 混沌轮动期阈值（有局部涨停但晋级率低、无主线持续性）
+  chaos:
+    max_promo_1to2_pct: 18.0
+    max_multi_lb_count: 15
+
+# 全市场情绪阶段 -> 仓位上限与核心交易原则
+position_matrix:
+  "启动期":
+    max_total_position_pct: 40
+    max_single_position_pct: 15
+    stance: "小仓位试错前排"
+    allowed_roles: ["日内先锋", "连板总龙头"]
+    avoid: "忌重仓梭哈、忌买后排跟风杂毛"
+  "发酵期":
+    max_total_position_pct: 70
+    max_single_position_pct: 25
+    stance: "顺势聚焦核心主线"
+    allowed_roles: ["连板总龙头", "趋势中军", "日内先锋"]
+    avoid: "忌频繁切杂毛，优先聚焦主线前排换手连板与中军"
+  "高潮期":
+    max_total_position_pct: 60
+    max_single_position_pct: 20
+    stance: "持筹者的盛宴，持币者忌盲目追高"
+    allowed_roles: ["连板总龙头", "趋势中军"]
+    avoid: "忌在高潮一致日追买后排缩量加速板，严防次日强分化"
+  "分化期":
+    max_total_position_pct: 40
+    max_single_position_pct: 15
+    stance: "去弱留强，盯弱转强核心与高低切换补涨"
+    allowed_roles: ["连板总龙头", "趋势中军", "补涨龙头"]
+    avoid: "忌留恋掉队跟风股，破位杂毛果断止损"
+  "退潮期":
+    max_total_position_pct: 15
+    max_single_position_pct: 10
+    stance: "管住手防守，等亏钱效应出清"
+    allowed_roles: ["补涨龙头"]
+    avoid: "忌因高位龙头跌了15%~20%就急着抄底接飞刀，中军放量重挫务必防守"
+  "冰点期":
+    max_total_position_pct: 20
+    max_single_position_pct: 10
+    stance: "严控仓位，轻仓观察冰点先手活口"
+    allowed_roles: ["日内先锋"]
+    avoid: "忌重仓抄底老周期补跌股，只盯逆势早盘首板试错信号"
+  "混沌轮动期":
+    max_total_position_pct: 25
+    max_single_position_pct: 10
+    stance: "多看少动，防范一日游电风扇行情"
+    allowed_roles: ["日内先锋", "补涨龙头"]
+    avoid: "忌追高一日游热点，等真正具备连板晋级率与梯队的主线走出"
+
+# 主线识别雷达参数
+theme_radar:
+  # 回溯窗口（交易日数），用于衡量主线持续性而非仅看单日脉冲
+  lookback_days: 5
+  # 保留的 Top 主线数量
+  top_n_themes: 8
+  # 主线级/板块效应门槛（与 collector.yaml 对齐）
+  mainline_min_zt: 10
+  mainline_min_ratio_pct: 8.0
+  sector_min_zt: 5
+  sector_min_ratio_pct: 5.0
+  # 单日涨停数最少阈值（低于此值除非近3日有强势主线惯性，否则不入选）
+  min_display_zt: 3
+  # 同源题材折叠阈值（两题材涨停股 Jaccard 重叠度 >= 该值时合并去重，防同批股票霸占多个榜位）
+  overlap_dedup_jaccard: 0.60
+  # 主线认定最低纯度（核心驱动占比%）
+  min_purity_pct: 30.0
+
+# 单一主线生命周期五阶段判定参数
+theme_cycle:
+  # 启动期：前1~2日静默（涨停<=2），今日突然放出板块效应或双核心点火
+  startup_prev_max_zt: 2
+  startup_min_zt: 2
+  # 发酵期：连续放量/涨停扩张，或首波分歧后反包（今日涨停>=昨日1.5倍且>=8家）
+  ferment_min_zt: 8
+  # 高潮期：涨停家数>=12或涨停密度>=12%且连板梯队>=3板，或达到近5日最高高度且梯队鼎盛
+  climax_min_zt: 12
+  climax_min_ratio_pct: 12.0
+  # 分化期：较近3日峰值涨停数回落>=45%但仍有活口（>=3只涨停或>=3板高标或中军护盘）
+  diverge_drop_ratio: 0.45
+  # 退潮期：较近5日峰值回落>=75%且高度断板/出现核心大面跌停，或连续两日涨停<=2只
+  ebb_drop_ratio: 0.75
+
+# 大主线题材簇（按真实市场炒作主线与新闻催化逻辑聚合，防止被细分概念拆散）
+theme_clusters:
+  "DeepSeek与AI算力链":
+    concepts: ["DeepSeek概念", "智谱AI概念", "AI智能体", "AI语料", "AIGC概念", "智算中心（AIDC）", "算力租赁", "算力概念", "东数西算", "数据中心", "液冷服务器", "光通信模块", "国资云概念"]
+    sw1: []
+    sw2: []
+    require_tech_affinity: true
+  "华为昇腾算力链":
+    concepts: ["华为昇腾", "华为鲲鹏", "华为欧拉", "华为盘古", "华为海思", "鸿蒙概念", "信创", "算力概念", "东数西算"]
+    sw1: []
+    sw2: []
+    require_tech_affinity: true
+  "网络安全与量子信创":
+    concepts: ["网络安全", "数据安全", "量子科技", "量子通信", "信创", "国产软件", "数字货币", "跨境支付", "移动支付", "智慧政务"]
+    sw1: []
+    sw2: []
+    require_tech_affinity: true
+  "泛消费与内需复苏":
+    concepts: ["海南自贸", "自由贸易港", "免税概念", "旅游酒店", "在线旅游", "旅游概念", "预制菜概念", "乳业", "新零售", "白酒", "文娱消费", "食品加工", "社区团购", "冷链物流", "冰雪经济", "水产养殖"]
+    sw1: ["社会服务", "商贸零售", "食品饮料"]
+    sw2: ["酒店餐饮", "旅游及景区", "一般零售", "饮料乳品", "食品加工", "休闲食品", "非白酒", "白酒Ⅱ"]
+    exclude_tech_primary: true
+  "半导体国产替代":
+    concepts: ["存储芯片", "光刻胶", "光刻机", "先进封装", "MCU芯片", "汽车芯片", "第三代半导体", "EDA概念", "PCB"]
+    sw1: []
+    sw2: ["半导体"]
+  "机器人与高端制造":
+    concepts: ["人形机器人", "减速器", "机器人执行器", "传感器", "工业母机", "机器视觉", "PEEK材料"]
+    sw1: []
+    sw2: ["电机Ⅱ", "自动化设备"]
+  "新能源与电网储能":
+    concepts: ["固态电池", "特高压", "智能电网", "电网概念", "虚拟电厂", "储能概念", "充电桩", "风能", "核能核电", "可控核聚变"]
+    sw1: []
+    sw2: ["电网设备", "电池", "风电设备", "光伏设备"]
+  "低空经济与商业航天":
+    concepts: ["低空经济", "飞行汽车(eVTOL)", "商业航天", "卫星互联网", "卫星导航", "无人机"]
+    sw1: []
+    sw2: ["航天装备Ⅱ", "航空装备Ⅱ"]
+

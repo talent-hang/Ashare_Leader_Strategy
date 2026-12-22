@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>A股短线龙头战法盘后复盘终端</title>
+  <link rel="stylesheet" href="assets/css/app.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="topbar">
+      <div class="brand-wrap">
+        <div class="brand">
+          <span class="brand-tag">LEADER CYCLE</span>
+          <h1 id="boardTitle">A股龙头战法复盘</h1>
+          <span id="stageBadge" class="badge stage-chaos">加载中...</span>
+        </div>
+        <div class="brand-credit">Created by Henry Li &nbsp;·&nbsp; Copyright © 2026 Henry Li. All Rights Reserved.</div>
+      </div>
+      <div class="topbar-actions">
+        <div class="date-picker-wrap" id="datePickerWrap">
+          <button type="button" class="date-picker-btn" id="datePickerBtn" aria-expanded="false" title="选择交易日">
+            <span class="dp-icon">📅</span>
+            <span id="datePickerText" class="mono">加载中...</span>
+            <span id="datePickerWeekday" class="dp-weekday"></span>
+            <span class="dp-caret">▾</span>
+          </button>
+          <div class="calendar-popover" id="calendarPopover" style="display:none"></div>
+        </div>
+        <div class="day-step-group" role="group" aria-label="交易日切换">
+          <button type="button" class="btn btn-step" id="prevDayBtn" title="上一交易日">← 前一日</button>
+          <button type="button" class="btn btn-step" id="nextDayBtn" title="下一交易日">后一日 →</button>
+        </div>
+        <a class="btn btn-md" id="mdLink" href="#" target="_blank" title="在新标签页查看完整 Markdown 复盘">📄 查看 Markdown</a>
+      </div>
+    </header>
+
+    <div class="page-layout">
+      <aside id="tocSidebar" class="toc-sidebar" aria-label="页面导航目录"></aside>
+      <main id="app" class="main-content">
+        <div class="card muted" style="text-align:center;padding:40px">
+          正在加载复盘数据...
+        </div>
+      </main>
+    </div>
+  </div>
+
+  <div id="sparkTooltip" class="spark-tooltip" style="display:none"></div>
+  <div id="helpPopover" class="help-popover" style="display:none" role="tooltip"></div>
+  <div id="ladderHoverCard" class="ladder-hover-card" style="display:none"></div>
+  <div id="indexHoverCard" class="index-hover-card" style="display:none"></div>
+  <div id="intradayModal" class="modal-backdrop" style="display:none" aria-hidden="true"></div>
+  <div class="floating-right-dock" id="floatingRightDock">
+    <div class="theme-dock-wrap" id="themeDockWrap">
+      <button type="button" id="themeDockBtn" class="dock-btn theme-dock-btn" title="选择外观（默认跟随系统）" aria-label="选择外观" aria-expanded="false">
+        <span class="dock-icon" id="themeDockIcon">◐</span>
+        <span class="dock-label">外观</span>
+      </button>
+      <div class="theme-dock-menu" id="themeDockMenu" style="display:none" role="menu">
+        <div class="theme-menu-head">界面外观</div>
+        <button type="button" class="theme-menu-item" data-theme-mode="system" role="menuitem"><span>◐ 跟随系统</span><i class="tm-check">✓</i></button>
+        <button type="button" class="theme-menu-item" data-theme-mode="light" role="menuitem"><span>☀ 浅色模式</span><i class="tm-check">✓</i></button>
+        <button type="button" class="theme-menu-item" data-theme-mode="dark" role="menuitem"><span>☾ 深色模式</span><i class="tm-check">✓</i></button>
+      </div>
+    </div>
+    <button type="button" id="backToTopBtn" class="dock-btn back-to-top-btn" title="快速回到顶部" aria-label="回到顶部" aria-hidden="true">
+      <span class="dock-icon">↑</span>
+      <span class="dock-label">顶部</span>
+    </button>
+  </div>
+
+  <script src="assets/js/core.js"></script>
+  <script src="assets/js/charts_base.js"></script>
+  <script src="assets/js/sections/overview.js"></script>
+  <script src="assets/js/sections/ladder.js"></script>
+  <script src="assets/js/sections/themes.js"></script>
+  <script src="assets/js/sections/roles_modal.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>
