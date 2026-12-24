@@ -11,9 +11,12 @@ from .concept_fetcher import (  # noqa: F401
     THS_CONCEPT_META_PATH,
     enrich_pool_with_taxonomy,
     ensure_stock_taxonomy,
+    extract_snapshot_from_pools,
     fetch_ths_concept_flow_and_meta,
     load_concept_meta_map,
+    load_stock_hot_snapshot,
     refresh_hot_keywords_in_taxonomy,
+    save_stock_hot_snapshot,
 )
 from .taxonomy_rules import (  # noqa: F401
     BROAD_CONCEPTS,
@@ -26,8 +29,11 @@ from .taxonomy_rules import (  # noqa: F401
     _split_concepts,
     canonical_concept_name,
     get_theme_override_maps,
+    get_virtual_theme_rules,
+    inject_virtual_themes_to_pool,
     is_tech_affinity_stock,
     is_valid_concept,
+    match_virtual_themes_for_stock,
 )
 from .utils import normalize_code, to_numeric_safe
 
@@ -71,10 +77,18 @@ def summarize_hot_concepts(
         for cd in cset:
             code_to_core_themes.setdefault(cd, set()).add(tc)
 
+    vrules = get_virtual_theme_rules()
+    vmap = {vr["name"]: vr for vr in vrules}
+
     concept_zt_rows: dict[str, list[dict[str, Any]]] = {}
     for _, r in zt_work.iterrows():
         code6 = normalize_code(str(r.get("code", "")))
+        stock_name = str(r.get("名称", "") or "")
         c_list = _split_concepts(r.get("concepts"))
+        v_matches = match_virtual_themes_for_stock(code6, stock_name, vrules)
+        for vn in v_matches:
+            if vn not in c_list:
+                c_list.append(vn)
         for forced_c in code_to_core_themes.get(code6, set()):
             if forced_c not in c_list:
                 c_list.append(forced_c)
@@ -89,8 +103,11 @@ def summarize_hot_concepts(
             if c in blacklist or code6 in theme_excl_ovr.get(c, set()):
                 continue
             is_ovr_core = code6 in theme_core_ovr.get(c, set())
+            vw = v_matches.get(c)
             if is_ovr_core:
                 w = 1.0
+            elif vw is not None:
+                w = vw
             else:
                 w = _calc_concept_weight(
                     c,
@@ -106,15 +123,16 @@ def summarize_hot_concepts(
             if em_heat == 0 and w >= 0.65 and hot_list:
                 sup_set = CONCEPT_HOT_SUPPORT.get(c, set())
                 em_heat = int(max((sc for nm, sc in hot_list[:4] if nm in sup_set), default=0) * 0.35)
+            is_primary = bool(is_ovr_core or (vw is not None and vw >= 0.95) or top_hot == c or (hot_list and hot_list[0][0] == c))
             concept_zt_rows.setdefault(c, []).append(
                 {
                     "code": r["code"],
-                    "name": str(r.get("名称", "") or ""),
+                    "name": stock_name,
                     "lb": int(r["连板数_num"]),
                     "amt_yi": float(r["成交额_亿"]),
                     "weight": round(w, 2),
                     "em_heat": em_heat,
-                    "is_primary": bool(is_ovr_core or top_hot == c or (hot_list and hot_list[0][0] == c)),
+                    "is_primary": is_primary,
                 }
             )
 
@@ -125,6 +143,10 @@ def summarize_hot_concepts(
         for _, r in df.iterrows():
             code = normalize_code(str(r["code"]))
             cs = _split_concepts(r.get("concepts"))
+            if vrules:
+                for vn in match_virtual_themes_for_stock(code, str(r.get("名称", "") or ""), vrules):
+                    if vn not in cs:
+                        cs.append(vn)
             for forced_c in code_to_core_themes.get(code, set()):
                 if forced_c not in cs:
                     cs.append(forced_c)
@@ -185,7 +207,11 @@ def summarize_hot_concepts(
         )
 
         ths_key = CONCEPT_THS_ALIAS.get(concept, concept)
-        cons_cnt = concept_meta_map.get(concept) or concept_meta_map.get(ths_key)
+        cons_cnt = (
+            vmap[concept]["constituent_count"]
+            if (concept in vmap and vmap[concept].get("constituent_count"))
+            else (concept_meta_map.get(concept) or concept_meta_map.get(ths_key))
+        )
         zt_ratio = (
             round(zt_cnt / cons_cnt * 100.0, 2)
             if (cons_cnt is not None and cons_cnt > 0)

@@ -1,11 +1,12 @@
-"""双层情绪周期识别引擎：
-1) 全市场情绪周期（冰点/启动/发酵/高潮/分化/退潮/混沌轮动）——决定总仓位与攻防节奏；
+"""双层情绪引擎：
+1) 大盘情绪温度五档（冰点/低迷/活跃/火热/高潮）——直观刻画全局赚钱效应冷暖，决定总仓基线；
 2) 单一主线题材生命周期（启动期/发酵期/高潮期/分化期/退潮期）——决定板块内选股与角色操作。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import math
 from typing import Any
 
 import pandas as pd
@@ -36,13 +37,219 @@ def _clamp(val: float, lo: float = 0.0, hi: float = 100.0) -> float:
     return max(lo, min(hi, val))
 
 
+def compute_sentiment_score(cur: pd.Series, prev1: pd.Series | None = None) -> float:
+    """计算单日综合情绪温度（0~100）：兼顾短线打板接力强度、全市场涨跌广度与连续跌停负反馈。"""
+    zt = int(cur["zt_count"])
+    zb_rate = float(cur["zb_rate_pct"])
+    dt_cnt = int(cur["dt_count"])
+    max_lb = int(cur["max_lb"])
+    multi_lb = int(cur["multi_lb_count"])
+    prev_zt_avg = float(cur["prev_zt_avg_pct"]) if pd.notna(cur.get("prev_zt_avg_pct")) else 0.0
+    prev_zt_high = (
+        float(cur["prev_zt_high_avg_pct"])
+        if ("prev_zt_high_avg_pct" in cur.index and pd.notna(cur.get("prev_zt_high_avg_pct")))
+        else None
+    )
+    severe_loss = (
+        int(cur["prev_zt_severe_loss_count"])
+        if ("prev_zt_severe_loss_count" in cur.index and pd.notna(cur.get("prev_zt_severe_loss_count")))
+        else 0
+    )
+    promo_1to2 = float(cur["promo_rate_1to2_pct"]) if pd.notna(cur.get("promo_rate_1to2_pct")) else 0.0
+    promo_high = float(cur["promo_rate_high_pct"]) if pd.notna(cur.get("promo_rate_high_pct")) else 0.0
+    sh_pct = float(cur["sh_pct_chg"]) if pd.notna(cur.get("sh_pct_chg")) else 0.0
+    cyb_pct = float(cur["cyb_pct_chg"]) if pd.notna(cur.get("cyb_pct_chg")) else 0.0
+    prev1_dt = int(prev1["dt_count"]) if (prev1 is not None and pd.notna(prev1.get("dt_count"))) else 0
+
+    up = float(cur["up_count"]) if ("up_count" in cur.index and pd.notna(cur.get("up_count"))) else None
+    dn = float(cur["down_count"]) if ("down_count" in cur.index and pd.notna(cur.get("down_count"))) else None
+    med = float(cur["market_median_pct"]) if ("market_median_pct" in cur.index and pd.notna(cur.get("market_median_pct"))) else None
+
+    score_zt = _clamp((zt / 120.0) * 24.0, 0, 24)
+    # 提高连板家数权重、适度压低单只空间龙独苗的权重，防梯队腰斩被独苗掩盖
+    score_lb = _clamp((max_lb / 7.0) * 9.0 + (multi_lb / 25.0) * 11.0, 0, 20)
+    # 昨涨停溢价兼顾高标 (>=2板) 真实接力反馈，避免少数高标亏损被大量首板稀释
+    eff_prem = (0.55 * prev_zt_avg + 0.45 * prev_zt_high) if prev_zt_high is not None else prev_zt_avg
+    score_premium = _clamp(((eff_prem + 3.0) / 9.0) * 18.0, 0, 18)
+    score_promo = _clamp((promo_1to2 / 35.0) * 11.0 + (promo_high / 50.0) * 7.0, 0, 18)
+    score_zb = _clamp(((45.0 - zb_rate) / 35.0) * 8.0, 0, 8)
+
+    # 软饱和跌停惩罚：dt=10 约 -7.4，dt=20 约 -14.2，dt=40 约 -24.5，dt=60 约 -30.7，dt=80 约 -34.2
+    # 避免线性截断导致 30+ 家跌停后全部砸到 0 分失真
+    dt_curve = 38.0 * math.tanh(dt_cnt / 50.0)
+    cont_dt_penalty = 3.0 if (prev1_dt >= 20 and dt_cnt >= 20) else 0.0
+    severe_loss_penalty = 4.0 * math.tanh(max(0, severe_loss - 3) / 10.0)
+    penalty_dt = _clamp(dt_curve + cont_dt_penalty + severe_loss_penalty, 0, 42.0)
+
+    if up is not None and dn is not None and (up + dn) > 0 and med is not None:
+        up_ratio = up / (up + dn)
+        score_breadth = _clamp(((up_ratio - 0.25) / 0.55) * 7.0, 0, 7) + _clamp(((med + 0.5) / 3.0) * 5.0, 0, 5)
+        breadth_penalty = _clamp((0.30 - up_ratio) * 22.0, 0, 5.5) + _clamp((-1.0 - med) * 2.2, 0, 5.5)
+    else:
+        avg_idx = (sh_pct + cyb_pct) / 2.0
+        score_breadth = _clamp(((avg_idx + 1.0) / 3.5) * 8.0, 0, 8)
+        breadth_penalty = _clamp((-1.5 - avg_idx) * 2.5, 0, 8)
+
+    raw = score_zt + score_lb + score_premium + score_promo + score_zb + score_breadth - breadth_penalty - penalty_dt
+    # 低分区间平滑压缩（raw >= 20 原值保留；raw < 20 单调映射至 (1, 20)，杜绝 0 分堆叠）
+    if raw >= 20.0:
+        final = _clamp(raw, 20.0, 100.0)
+    else:
+        final = 1.0 + 19.0 * math.exp((raw - 20.0) / 18.0)
+
+    return round(final, 1)
+
+
+def _rolling_pct_rank(hist_series: pd.Series | None, val: float | None) -> float | None:
+    if hist_series is None or val is None:
+        return None
+    clean = pd.to_numeric(hist_series, errors="coerce").dropna()
+    if len(clean) < 8:
+        return None
+    return round(float((clean <= val).mean()), 2)
+
+
+def _classify_market_temperature(
+    cur: pd.Series,
+    prev1: pd.Series | None,
+    *,
+    score: float,
+    prev1_score: float | None,
+    consec_high_dt_days: int,
+    has_strong_mainline: bool,
+    cfg: dict[str, Any],
+) -> tuple[str, list[str]]:
+    """按连续情绪温度分 + 极端跌停安全阀判定大盘五档温度：冰点 / 低迷 / 活跃 / 火热 / 高潮。"""
+    tiers = cfg.get("temperature_tiers", {}) or {}
+    ice_max = float(tiers.get("ice_max_score", 20.0))
+    slump_max = float(tiers.get("slump_max_score", 45.0))
+    active_max = float(tiers.get("active_max_score", 70.0))
+    hot_max = float(tiers.get("hot_max_score", 88.0))
+    force_ice_dt = int(tiers.get("force_ice_dt_count", 35))
+    cap_slump_dt = int(tiers.get("cap_slump_dt_count", 20))
+
+    zt = int(cur["zt_count"])
+    zb = int(cur["zb_count"])
+    zb_rate = float(cur["zb_rate_pct"])
+    dt_cnt = int(cur["dt_count"])
+    max_lb = int(cur["max_lb"])
+    multi_lb = int(cur["multi_lb_count"])
+    prev_zt_avg = float(cur["prev_zt_avg_pct"]) if pd.notna(cur.get("prev_zt_avg_pct")) else 0.0
+    promo_1to2 = float(cur["promo_rate_1to2_pct"]) if pd.notna(cur.get("promo_rate_1to2_pct")) else 0.0
+    promo_high = float(cur["promo_rate_high_pct"]) if pd.notna(cur.get("promo_rate_high_pct")) else 0.0
+    prev1_dt = int(prev1["dt_count"]) if prev1 is not None else 0
+    prev1_lb = int(prev1["max_lb"]) if prev1 is not None else max_lb
+
+    up_count = int(cur["up_count"]) if ("up_count" in cur.index and pd.notna(cur["up_count"])) else None
+    down_count = int(cur["down_count"]) if ("down_count" in cur.index and pd.notna(cur["down_count"])) else None
+    market_median_pct = (
+        round(float(cur["market_median_pct"]), 2)
+        if ("market_median_pct" in cur.index and pd.notna(cur["market_median_pct"]))
+        else None
+    )
+    up_ratio = (
+        (up_count / (up_count + down_count))
+        if (up_count is not None and down_count is not None and (up_count + down_count) > 0)
+        else None
+    )
+
+    # 1. 温度主分档
+    if score < ice_max:
+        stage = "冰点"
+    elif score < slump_max:
+        stage = "低迷"
+    elif score < active_max:
+        stage = "活跃"
+    elif score < hot_max:
+        stage = "火热"
+    else:
+        stage = "高潮"
+
+    # 2. 极端跌停硬约束（避免跌停潮日仅凭历史溢价误落入偏暖档位）
+    capped_note = ""
+    if dt_cnt >= force_ice_dt and prev_zt_avg < 0 and stage != "冰点":
+        stage = "冰点"
+        capped_note = f"跌停高达 {dt_cnt} 家且昨涨停均溢价 {prev_zt_avg:+.2f}%，硬压至冰点"
+    elif dt_cnt >= cap_slump_dt and stage in ("活跃", "火热", "高潮"):
+        stage = "低迷"
+        capped_note = f"跌停达 {dt_cnt} 家，温度档位封顶为低迷"
+
+    # 3. 精简直观的诊断要点（直接回答“冷/热、在升温还是降温、强弱特征”）
+    reasons: list[str] = []
+    delta = (score - prev1_score) if prev1_score is not None else None
+    if capped_note:
+        reasons.append(capped_note)
+    elif delta is not None and delta <= -25.0:
+        if stage in ("冰点", "低迷"):
+            tail_desc = f"进入{stage}急杀"
+        else:
+            tail_desc = f"高位降温回落至{stage}"
+        reasons.append(
+            f"温度单日骤降 {abs(delta):.1f} 分（{prev1_score:.1f}→{score:.1f} 分），跌停 {dt_cnt} 家、炸板率 {zb_rate:.1f}%，{tail_desc}"
+        )
+    elif delta is not None and delta >= 25.0:
+        if stage == "低迷":
+            tail_desc = "由冰点大幅修复至低迷"
+        else:
+            tail_desc = f"大幅升温至{stage}"
+        reasons.append(
+            f"温度单日飙升 {delta:.1f} 分（{prev1_score:.1f}→{score:.1f} 分），涨停 {zt} 家、跌停 {dt_cnt} 家，{tail_desc}"
+        )
+    elif stage == "冰点":
+        if consec_high_dt_days >= 2:
+            reasons.append(
+                f"连续 {consec_high_dt_days} 日跌停超 {cap_slump_dt} 家（{prev1_dt}→{dt_cnt} 家），市场处于冰点防守区间"
+            )
+        else:
+            reasons.append(f"跌停 {dt_cnt} 家、炸板率 {zb_rate:.1f}%（涨停仅 {zt} 家），市场处于冰点防守区间")
+    elif stage == "低迷":
+        dt_desc = f"跌停 {dt_cnt} 家" if dt_cnt > 5 else f"跌停仅 {dt_cnt} 家"
+        if delta is not None and delta >= 8.0:
+            reasons.append(f"温度较昨日回升 {delta:.1f} 分（{prev1_score:.1f}→{score:.1f} 分），涨停 {zt} 家、{dt_desc}，低迷弱修复")
+        elif delta is not None and delta <= -8.0:
+            reasons.append(f"温度较昨日回落 {abs(delta):.1f} 分（{prev1_score:.1f}→{score:.1f} 分），涨停 {zt} 家、{dt_desc}，情绪偏冷走弱")
+        else:
+            reasons.append(f"涨停 {zt} 家、炸板率 {zb_rate:.1f}%、{dt_desc}，整体氛围低迷偏弱")
+    elif stage == "活跃":
+        dt_desc = f"跌停仅 {dt_cnt} 家" if dt_cnt <= 5 else f"跌停 {dt_cnt} 家"
+        lead_desc = "主线具备持续性，" if has_strong_mainline else ""
+        if zb_rate >= 35.0:
+            reasons.append(f"{lead_desc}涨停 {zt} 家、{dt_desc}，但炸板率偏高（{zb_rate:.1f}%，炸板 {zb} 家），活跃中分歧加大")
+        else:
+            reasons.append(f"{lead_desc}涨停 {zt} 家、{dt_desc}、最高 {max_lb} 板，赚钱效应活跃")
+    elif stage == "火热":
+        dt_desc = f"跌停仅 {dt_cnt} 家" if dt_cnt <= 5 else f"跌停 {dt_cnt} 家"
+        reasons.append(f"涨停 {zt} 家、炸板率 {zb_rate:.1f}%、{dt_desc}、最高 {max_lb} 板（连板 {multi_lb} 家），做多情绪火热")
+    else:
+        reasons.append(f"全市场涨停 {zt} 家、炸板率仅 {zb_rate:.1f}%、跌停仅 {dt_cnt} 家，情绪全面高潮但需防次日分歧")
+
+    # 补充广度、溢价与高度压制信号
+    if up_ratio is not None and market_median_pct is not None:
+        if up_ratio <= 0.25 or market_median_pct <= -1.5:
+            reasons.append(f"全市场仅 {up_ratio * 100:.1f}% 个股上涨（中位数 {market_median_pct:+.2f}%），普跌特征明显")
+        elif up_ratio >= 0.75 and market_median_pct >= 1.5:
+            reasons.append(f"全市场 {up_ratio * 100:.1f}% 个股上涨（中位数 {market_median_pct:+.2f}%），普涨共振")
+
+    if prev_zt_avg <= -0.5:
+        reasons.append(f"昨日涨停今日均溢价跌至 {prev_zt_avg:+.2f}%，短线接力负反馈较重")
+    elif stage in ("火热", "高潮") and prev_zt_avg >= 2.5:
+        reasons.append(f"昨涨停均溢价达 {prev_zt_avg:+.2f}%，一进二晋级率 {promo_1to2:.1f}%，高位晋级率 {promo_high:.1f}%")
+    elif stage == "活跃":
+        reasons.append(f"昨涨停均溢价 {prev_zt_avg:+.2f}%，一进二晋级率 {promo_1to2:.1f}%，高位晋级率 {promo_high:.1f}%")
+
+    if prev1 is not None and prev1_lb >= 5 and max_lb <= prev1_lb - 2:
+        reasons.append(f"最高连板高度从昨日 {prev1_lb} 板骤降至 {max_lb} 板，空间压制明显")
+
+    return stage, reasons
+
+
 def analyze_market_sentiment(
     trade_date: str,
     *,
     themes: list[ThemeSignal] | None = None,
     rules: dict[str, Any] | None = None,
 ) -> MarketSentiment:
-    """判定指定交易日的全市场情绪得分（0~100）与全市场周期阶段。"""
+    """判定指定交易日的大盘情绪温度（0~100）与五档温度标签（冰点/低迷/活跃/火热/高潮）。"""
     cfg = (rules or load_cycle_rules()).get("market_cycle", {})
     stats_path = MARKET_STATS_PATH
     if not stats_path.exists():
@@ -125,18 +332,42 @@ def analyze_market_sentiment(
             val = int(cur[col]) if (col in cur.index and pd.notna(cur[col])) else 0
             return_dist.append({"label": lbl, "count": val, "kind": kind})
 
-    # 综合情绪温度打分（0~100，可解释加权）
-    score_zt = _clamp((zt / 120.0) * 28.0, 0, 28)
-    score_lb = _clamp((max_lb / 7.0) * 14.0 + (multi_lb / 25.0) * 8.0, 0, 22)
-    score_premium = _clamp(((prev_zt_avg + 3.0) / 9.0) * 22.0, 0, 22)
-    score_promo = _clamp((promo_1to2 / 35.0) * 14.0 + (promo_high / 50.0) * 6.0, 0, 20)
-    score_zb = _clamp(((45.0 - zb_rate) / 35.0) * 8.0, 0, 8)
-    penalty_dt = _clamp(dt_cnt * 0.75, 0, 35)
-    score = round(_clamp(score_zt + score_lb + score_premium + score_promo + score_zb - penalty_dt), 1)
+    prev_zt_first_avg = (
+        round(float(cur["prev_zt_first_avg_pct"]), 2)
+        if ("prev_zt_first_avg_pct" in cur.index and pd.notna(cur["prev_zt_first_avg_pct"]))
+        else None
+    )
+    prev_zt_high_avg = (
+        round(float(cur["prev_zt_high_avg_pct"]), 2)
+        if ("prev_zt_high_avg_pct" in cur.index and pd.notna(cur["prev_zt_high_avg_pct"]))
+        else None
+    )
+    prev_zt_severe_loss = (
+        int(cur["prev_zt_severe_loss_count"])
+        if ("prev_zt_severe_loss_count" in cur.index and pd.notna(cur["prev_zt_severe_loss_count"]))
+        else None
+    )
+
+    # 近 20 日相对分位上下文（样本 >= 8 天时生效）
+    hist20 = sub.iloc[:-1].tail(20)
+    zt_pct20 = _rolling_pct_rank(hist20["zt_count"] if "zt_count" in hist20.columns else None, float(zt))
+    dt_pct20 = _rolling_pct_rank(hist20["dt_count"] if "dt_count" in hist20.columns else None, float(dt_cnt))
+    prem_pct20 = _rolling_pct_rank(hist20["prev_zt_avg_pct"] if "prev_zt_avg_pct" in hist20.columns else None, prev_zt_avg)
+
+    # 综合情绪温度打分（0~100，兼顾短线打板、连板高标溢价与全市场广度）
+    score = compute_sentiment_score(cur, prev1)
+    prev1_score = compute_sentiment_score(prev1, prev2) if prev1 is not None else None
+
+    cap_slump_dt = int((cfg.get("temperature_tiers", {}) or {}).get("cap_slump_dt_count", 20))
+    consec_high_dt_days = 0
+    for idx_k in range(len(sub) - 1, -1, -1):
+        if int(sub.iloc[idx_k]["dt_count"]) >= cap_slump_dt:
+            consec_high_dt_days += 1
+        else:
+            break
 
     has_strong_mainline = False
     if themes:
-        # 需存在今日本身仍处于主线级/板块效应且未衰退的持续主线（防分化/退潮余温误判为发酵期）
         has_strong_mainline = any(
             t.concept_tier in ("主线级", "板块效应")
             and t.active_days_5d >= 2
@@ -144,93 +375,75 @@ def analyze_market_sentiment(
             for t in themes
         )
 
-    reasons: list[str] = []
-    # 全市场 7 阶段状态机判定（优先捕获极端亏钱/冰点/高潮，再判启动/发酵/分化/混沌）
-    ebb_cfg = cfg.get("ebb", {})
-    climax_cfg = cfg.get("climax", {})
-    ice_cfg = cfg.get("ice_point", {})
-    div_cfg = cfg.get("divergence", {})
-    chaos_cfg = cfg.get("chaos", {})
+    stage, reasons = _classify_market_temperature(
+        cur,
+        prev1,
+        score=score,
+        prev1_score=prev1_score,
+        consec_high_dt_days=consec_high_dt_days,
+        has_strong_mainline=has_strong_mainline,
+        cfg=cfg,
+    )
 
-    lb_collapsed = prev1 is not None and prev1_lb >= 5 and max_lb <= prev1_lb - 2
-
-    # 1. 强退潮期：跌停潮爆发 + 昨涨停负溢价或高标断板腰斩
+    # 补充高标 vs 首板溢价拆解与重伤大面提示
     if (
-        (dt_cnt >= int(ebb_cfg.get("min_dt_count", 20)) and (prev_zt_avg <= float(ebb_cfg.get("max_prev_zt_avg_pct", -1.5)) or lb_collapsed))
-        or (dt_cnt >= 35 and prev_zt_avg < 0)
+        prev_zt_first_avg is not None
+        and prev_zt_high_avg is not None
+        and (prev_zt_first_avg - prev_zt_high_avg) >= 2.0
+        and prev_zt_high_avg < 0
     ):
-        stage = "退潮期"
-        reasons.append(f"跌停家数高达 {dt_cnt} 家，亏钱效应大面积蔓延")
-        if prev_zt_avg <= 0:
-            reasons.append(f"昨日涨停今日均溢价跌至 {prev_zt_avg:+.2f}%，接力全面负反馈")
-        if lb_collapsed:
-            reasons.append(f"最高连板高度从昨日 {prev1_lb} 板骤降至 {max_lb} 板，空间压制明显")
-
-    # 2. 情绪冰点期：前日刚大面退潮或今日跌停多+缩量+溢价极低，或者极致地量企稳（跌停骤降）
-    elif (
-        (dt_cnt >= int(ice_cfg.get("min_dt_count", 25)) and prev_zt_avg <= float(ice_cfg.get("max_prev_zt_avg_pct", -0.5)))
-        or (prev1_dt >= 30 and dt_cnt >= 25 and zt <= 55)
-    ):
-        stage = "冰点期"
-        reasons.append(f"跌停仍多 ({dt_cnt} 家) 且成交额 {amount_yi:.0f} 亿，市场处于冰点出清阶段")
-        if prev_zt_avg > prev1_avg and prev_zt_avg > 0:
-            reasons.append(f"昨日涨停溢价已从 {prev1_avg:+.2f}% 局部回暖至 {prev_zt_avg:+.2f}%，留意冰点转折先手")
-
-    # 3. 高潮期：批量涨停潮 + 低炸板 + 高溢价 + 几乎无跌停
-    elif (
-        zt >= int(climax_cfg.get("min_zt_count", 110))
-        and zb_rate <= float(climax_cfg.get("max_zb_rate_pct", 20.0))
-        and dt_cnt <= 5
-        and prev_zt_avg >= float(climax_cfg.get("min_prev_zt_avg_pct", 3.5))
-    ):
-        stage = "高潮期"
-        reasons.append(f"全市场涨停 {zt} 家、炸板率仅 {zb_rate:.1f}%、跌停仅 {dt_cnt} 家，一致加速")
-        reasons.append(f"昨日涨停均溢价高达 {prev_zt_avg:+.2f}%，连板家数 {multi_lb} 家，持筹盛宴但需防次日分歧")
-
-    # 4. 启动期（冰点转折）：昨日或前日刚经历冰点/跌停潮（>=20家），今日跌停骤降（<=10家）且赚钱效应转正
-    elif (
-        (prev1_dt >= 20 or prev2_dt >= 30)
-        and dt_cnt <= 10
-        and prev_zt_avg >= 1.5
-        and (zt > prev1_zt or promo_1to2 >= 20.0)
-    ):
-        stage = "启动期"
-        reasons.append(f"跌停家数由前期高点 ({max(prev1_dt, prev2_dt)} 家) 骤降至 {dt_cnt} 家，亏钱效应出清")
-        reasons.append(f"涨停回升至 {zt} 家，昨涨停溢价转正至 {prev_zt_avg:+.2f}%，进入冰点转折启动/修复窗口")
-
-    # 5. 分化期：前一日涨停较多/强势，今日炸板率飙升或跌停抬头或晋级率骤降
-    elif (
-        zb_rate >= float(div_cfg.get("min_zb_rate_pct", 28.0))
-        or dt_cnt >= int(div_cfg.get("min_dt_count", 10))
-        or (prev1_zt >= 100 and zt < prev1_zt * 0.55)
-    ):
-        stage = "分化期"
-        if zb_rate >= float(div_cfg.get("min_zb_rate_pct", 28.0)):
-            reasons.append(f"炸板率升至 {zb_rate:.1f}%（炸板 {zb} 家），盘中分歧明显加大")
-        if dt_cnt >= int(div_cfg.get("min_dt_count", 10)):
-            reasons.append(f"跌停抬头至 {dt_cnt} 家，跟风杂毛开始掉队")
-        if promo_1to2 <= float(div_cfg.get("max_promo_1to2_pct", 18.0)):
-            reasons.append(f"一进二晋级率仅 {promo_1to2:.1f}%，资金明显去弱留强")
-
-    # 6. 发酵期：存在持续主线 + 跌停极少 + 溢价与连板梯队健康
-    elif (
-        has_strong_mainline
-        and dt_cnt <= 8
-        and prev_zt_avg >= 1.0
-        and (zt >= 60 or promo_1to2 >= 18.0 or max_lb >= 5)
-    ):
-        stage = "发酵期"
-        reasons.append(f"主线题材具备持续性，全市场涨停 {zt} 家、跌停仅 {dt_cnt} 家、最高 {max_lb} 板")
-        reasons.append(f"昨涨停均溢价 {prev_zt_avg:+.2f}%，高位连板晋级率 {promo_high:.1f}%，资金分歧转一致聚焦核心")
-
-    # 7. 混沌轮动期：其余常态（无强持续主线或晋级率低）
-    else:
-        stage = "混沌轮动期"
         reasons.append(
-            f"涨停 {zt} 家、跌停 {dt_cnt} 家、一进二晋级率 {promo_1to2:.1f}%，缺乏持续大主线引领"
+            f"高低切换明显：昨日首板均溢价 {prev_zt_first_avg:+.2f}%，但连板高标均溢价仅 {prev_zt_high_avg:+.2f}%"
         )
-        if not has_strong_mainline:
-            reasons.append("题材轮动偏快（电风扇特征），宜控制仓位防范一日游")
+    if prev_zt_severe_loss is not None and prev_zt_severe_loss >= 6:
+        reasons.append(f"昨涨停今日重伤大面（≤-7%）达 {prev_zt_severe_loss} 只，高标/接力负反馈较重")
+
+    # 补充量能广度、空间接力与领涨主线维度的分点诊断（精炼控制最多 3 条，清晰区分利好与利空）
+    joined = "\n".join(reasons)
+    if (
+        len(reasons) < 3
+        and prev1 is not None
+        and (
+            (zt >= prev1_zt * 1.4 and zt >= 45)
+            or (up_count is not None and down_count is not None and (up_count + down_count) > 0 and market_median_pct is not None and prev_zt_avg > 0)
+        )
+        and "回暖" not in joined
+        and "回升" not in joined
+        and "飙升" not in joined
+        and "普涨" not in joined
+        and "昨涨停均溢价" not in joined
+        and stage not in ("火热", "高潮")
+    ):
+        prem_split = (
+            f"（首板 {prev_zt_first_avg:+.2f}% / 高标 {prev_zt_high_avg:+.2f}%）"
+            if (prev_zt_first_avg is not None and prev_zt_high_avg is not None)
+            else ""
+        )
+        breadth_part = ""
+        if up_count is not None and down_count is not None and (up_count + down_count) > 0 and market_median_pct is not None:
+            up_pct = up_count / (up_count + down_count) * 100.0
+            breadth_part = f"（上涨 {up_pct:.1f}%、中位数 {market_median_pct:+.2f}%）"
+        zt_part = f"涨停由昨日 {prev1_zt} 家增至 {zt} 家{breadth_part}，" if zt > prev1_zt else f"涨停 {zt} 家{breadth_part}，"
+        reasons.append(f"情绪局部回暖：{zt_part}昨涨停均溢价 {prev_zt_avg:+.2f}%{prem_split}")
+
+    joined = "\n".join(reasons)
+    if len(reasons) < 3 and not any(k in joined for k in ("连板空间", "连板高度", "最高连板", "晋级率")):
+        if prev1 is not None and prev1_lb >= 5 and max_lb <= 3:
+            amt_s = f"、量能环比 {amt_delta_pct:+.1f}%" if abs(amt_delta_pct) >= 5.0 else ""
+            reasons.append(
+                f"连板空间由昨日 {prev1_lb} 板压缩至 {max_lb} 板（高位晋级率 {promo_high:.1f}%{amt_s}），高位接力承压"
+            )
+        else:
+            reasons.append(
+                f"连板高度 {max_lb} 板（连板 {multi_lb} 家、高位晋级率 {promo_high:.1f}%），一进二晋级率 {promo_1to2:.1f}%"
+            )
+
+    if len(reasons) < 3 and prev1 is not None and abs(amt_delta_pct) >= 8.0 and "量能" not in "\n".join(reasons) and "成交" not in "\n".join(reasons):
+        reasons.append(
+            f"两市成交 {amount_yi:.0f} 亿（环比 {amt_delta_pct:+.1f}%），{'放量承接活跃' if amt_delta_pct > 0 else '缩量博弈特征明显'}"
+        )
+
+    reasons = reasons[:3]
 
     metrics = {
         "sh_pct_chg": sh_pct,
@@ -253,8 +466,14 @@ def analyze_market_sentiment(
         "max_lb": max_lb,
         "multi_lb_count": multi_lb,
         "prev_zt_avg_pct": prev_zt_avg,
+        "prev_zt_first_avg_pct": prev_zt_first_avg,
+        "prev_zt_high_avg_pct": prev_zt_high_avg,
+        "prev_zt_severe_loss_count": prev_zt_severe_loss,
         "promo_rate_1to2_pct": promo_1to2,
         "promo_rate_high_pct": promo_high,
+        "zt_pct20": zt_pct20,
+        "dt_pct20": dt_pct20,
+        "prem_pct20": prem_pct20,
     }
     return MarketSentiment(
         trade_date=trade_date,
@@ -289,7 +508,11 @@ def classify_theme_cycle(
     trade_date = str(cur["trade_date"])
 
     zt = int(cur["zt_count"])
-    ratio = float(cur["zt_ratio_pct"]) if pd.notna(cur.get("zt_ratio_pct")) else 0.0
+    cons_raw = cur.get("constituent_count")
+    has_density = pd.notna(cons_raw) and float(cons_raw) > 0 and pd.notna(cur.get("zt_ratio_pct"))
+    ratio = float(cur["zt_ratio_pct"]) if has_density else 0.0
+    density_paren = f"（密度 {ratio:.1f}%）" if has_density else ""
+    density_comma = f"、密度 {ratio:.1f}%" if has_density else ""
     max_lb = int(cur["max_lb"])
     multi_lb = int(cur["multi_lb_count"])
     zb = int(cur["zb_count"])
@@ -338,7 +561,7 @@ def classify_theme_cycle(
     elif peak_zt_prev5 <= 4 and (zt >= 10 or ratio >= 10.0) and max_lb <= 2:
         stage = "启动期"
         sub = "共振爆发启动"
-        reasons.append(f"由昨日先手 {prev1_zt} 只骤增至今日 {zt} 只涨停（涨停密度 {ratio:.1f}%），主线确立")
+        reasons.append(f"由昨日先手 {prev1_zt} 只骤增至今日 {zt} 只涨停{density_paren}，主线确立")
         if promo is not None and promo >= 50:
             reasons.append(f"昨日先手晋级率高达 {promo:.0f}%，真启动非一日游")
 
@@ -382,7 +605,7 @@ def classify_theme_cycle(
     ):
         stage = "发酵期"
         sub = "分歧转一致/反包主升"
-        reasons.append(f"昨日强分歧降至 {prev1_zt} 只后，今日强势反包至 {zt} 只涨停（密度 {ratio:.1f}%），最高 {max_lb} 板")
+        reasons.append(f"昨日强分歧降至 {prev1_zt} 只后，今日强势反包至 {zt} 只涨停{density_paren}，最高 {max_lb} 板")
         if promo is not None:
             reasons.append(f"昨日活口今日晋级率 {promo:.1f}%，资金回流聚焦核心")
 
@@ -396,7 +619,7 @@ def classify_theme_cycle(
     ):
         stage = "发酵期"
         sub = "梯队扩张/一致加速"
-        reasons.append(f"启动后梯队顺利升级至 {max_lb} 板（连板 {multi_lb} 只、涨停 {zt} 只、密度 {ratio:.1f}%），零炸板零跌停")
+        reasons.append(f"启动后梯队顺利升级至 {max_lb} 板（连板 {multi_lb} 只、涨停 {zt} 只{density_comma}），零炸板零跌停")
 
     # 5. 高潮期（一致加速 / 高位冲顶）
     elif (
@@ -410,13 +633,13 @@ def classify_theme_cycle(
             reasons.append(f"高度冲至 {max_lb} 板、仍有 {zt} 只涨停（连板 {multi_lb} 只），但炸板 {zb} 只/跌停 {dt_cnt} 只，警惕次日强分化")
         else:
             sub = "一致加速"
-            reasons.append(f"批量涨停 {zt} 只（密度 {ratio:.1f}%）、连板 {multi_lb} 只、最高 {max_lb} 板，资金高度一致")
+            reasons.append(f"批量涨停 {zt} 只{density_paren}、连板 {multi_lb} 只、最高 {max_lb} 板，资金高度一致")
 
     # 6. 发酵期（其余连续扩展发酵：涨停>=6只、高度推进且无明显退潮衰退）
     elif zt >= 6 and (zt >= peak_zt_prev5 * 0.6 or max_lb > prev1_lb):
         stage = "发酵期"
         sub = "逻辑认可/梯队扩展"
-        reasons.append(f"当日 {zt} 只涨停（密度 {ratio:.1f}%）、最高 {max_lb} 板、连板 {multi_lb} 只，逻辑获市场认可")
+        reasons.append(f"当日 {zt} 只涨停{density_paren}、最高 {max_lb} 板、连板 {multi_lb} 只，逻辑获市场认可")
 
     # 5. 分化期（强弱分明 / 去弱留强）
     elif had_big_wave and zt < max(peak_zt_prev5, peak_zt_prev10) * (1.0 - float(cfg.get("diverge_drop_ratio", 0.45))):

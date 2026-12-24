@@ -136,6 +136,122 @@ def get_theme_override_maps() -> dict[str, dict[str, set[str]]]:
     }
 
 
+def get_virtual_theme_rules() -> list[dict[str, Any]]:
+    """解析 config/theme_overrides.yaml 中的规则驱动虚拟题材（如羊年概念/命名暗线）。"""
+    raw = (load_theme_overrides() or {}).get("virtual_themes") or {}
+    if not isinstance(raw, dict):
+        return []
+    rules: list[dict[str, Any]] = []
+    for name, cfg in raw.items():
+        if not isinstance(cfg, dict):
+            continue
+        vname = canonical_concept_name(str(name))
+        if not vname:
+            continue
+
+        def _compile(key: str) -> re.Pattern[str] | None:
+            pat = str(cfg.get(key) or "").strip()
+            return re.compile(pat) if pat else None
+
+        def _codes(key: str) -> set[str]:
+            out_s: set[str] = set()
+            for it in (cfg.get(key) or []):
+                c_raw = it.get("code", "") if isinstance(it, dict) else it
+                c = normalize_code(str(c_raw or ""))
+                if c.isdigit() and len(c) == 6:
+                    out_s.add(c)
+            return out_s
+
+        cons_raw = cfg.get("constituent_count")
+        cons_cnt = int(cons_raw) if cons_raw is not None else None
+        rules.append(
+            {
+                "name": vname,
+                "constituent_count": cons_cnt,
+                "core_re": _compile("core_regex"),
+                "ext_re": _compile("ext_regex"),
+                "exclude_re": _compile("exclude_regex"),
+                "core_codes": _codes("core_codes"),
+                "ext_codes": _codes("ext_codes"),
+                "exclude_codes": _codes("exclude_codes"),
+                "core_weight": float(cfg.get("core_weight", 1.0)),
+                "ext_weight": float(cfg.get("ext_weight", 0.45)),
+                "exclude_st": bool(cfg.get("exclude_st", True)),
+            }
+        )
+    return rules
+
+
+def match_virtual_themes_for_stock(
+    code: str,
+    name: str,
+    rules: list[dict[str, Any]] | None = None,
+) -> dict[str, float]:
+    """判定单只股票命中的规则虚拟题材及其相关性权重。"""
+    vrules = get_virtual_theme_rules() if rules is None else rules
+    if not vrules:
+        return {}
+    cd = normalize_code(str(code or ""))
+    nm = str(name or "").strip()
+    is_st = ("ST" in nm.upper()) or ("退" in nm)
+    matched: dict[str, float] = {}
+    for vr in vrules:
+        if vr["exclude_st"] and is_st:
+            continue
+        if cd in vr["exclude_codes"]:
+            continue
+        if cd in vr["core_codes"] or (vr["core_re"] is not None and nm and vr["core_re"].search(nm)):
+            matched[vr["name"]] = vr["core_weight"]
+            continue
+        if vr["exclude_re"] is not None and nm and vr["exclude_re"].search(nm):
+            continue
+        if cd in vr["ext_codes"] or (vr["ext_re"] is not None and nm and vr["ext_re"].search(nm)):
+            matched[vr["name"]] = vr["ext_weight"]
+    return matched
+
+
+def inject_virtual_themes_to_pool(
+    df: pd.DataFrame,
+    rules: list[dict[str, Any]] | None = None,
+) -> pd.DataFrame:
+    """将命中的规则虚拟题材注入池表的 concepts/precise_concepts 列（落盘兼容全下游）。"""
+    if df.empty or "名称" not in df.columns:
+        return df
+    vrules = get_virtual_theme_rules() if rules is None else rules
+    if not vrules:
+        return df
+    vnames = {vr["name"] for vr in vrules}
+    out = df.copy()
+    has_prec = "precise_concepts" in out.columns
+    new_concepts: list[str] = []
+    new_prec: list[str] = []
+    for _, r in out.iterrows():
+        cd = normalize_code(str(r.get("code", "") or r.get("代码", "")))
+        nm = str(r.get("名称", "") or "")
+        vm = match_virtual_themes_for_stock(cd, nm, vrules)
+        base_c = str(r.get("concepts", "") or "") if pd.notna(r.get("concepts")) else ""
+        parts = [x.strip() for x in base_c.split("|") if x.strip() and x.strip() not in vnames]
+        seen = set(parts)
+        for vn in vm:
+            if vn not in seen:
+                parts.append(vn)
+                seen.add(vn)
+        new_concepts.append("|".join(parts))
+        if has_prec:
+            bp = str(r.get("precise_concepts", "") or "") if pd.notna(r.get("precise_concepts")) else ""
+            pparts = [x.strip() for x in bp.split("|") if x.strip() and x.strip() not in vnames]
+            pseen = set(pparts)
+            for vn in vm:
+                if vn not in pseen:
+                    pparts.append(vn)
+                    pseen.add(vn)
+            new_prec.append("|".join(pparts))
+    out["concepts"] = new_concepts
+    if has_prec:
+        out["precise_concepts"] = new_prec
+    return out
+
+
 def _calc_concept_weight(
     concept: str,
     *,

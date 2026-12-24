@@ -2,80 +2,48 @@
 # 两层结构：1) 全市场情绪周期（定总仓位）  2) 单一主线生命周期（定方向与角色操作）
 
 market_cycle:
-  # 情绪冰点阈值
-  ice_point:
-    max_zt_count: 45
-    min_dt_count: 25
-    max_prev_zt_avg_pct: -0.5
+  # 大盘情绪温度五档阈值（与细分题材生命周期解耦：冰点 / 低迷 / 活跃 / 火热 / 高潮）
+  temperature_tiers:
+    ice_max_score: 20.0      # < 20：冰点
+    slump_max_score: 45.0    # 20 ~ 45：低迷
+    active_max_score: 70.0   # 45 ~ 70：活跃
+    hot_max_score: 88.0      # 70 ~ 88：火热；>= 88：高潮
+    # 极端跌停硬约束（防止高跌停潮误判偏暖）
+    force_ice_dt_count: 35
+    cap_slump_dt_count: 20
 
-  # 高潮期阈值
-  climax:
-    min_zt_count: 110
-    max_zb_rate_pct: 20.0
-    min_prev_zt_avg_pct: 3.5
-
-  # 退潮期阈值（满足任一强退潮条件或组合条件）
-  ebb:
-    min_dt_count: 20
-    max_prev_zt_avg_pct: -1.5
-    min_zb_rate_pct: 38.0
-    max_promo_1to2_pct: 12.0
-
-  # 分化期阈值
-  divergence:
-    min_zb_rate_pct: 28.0
-    min_dt_count: 10
-    max_promo_1to2_pct: 18.0
-
-  # 混沌轮动期阈值（有局部涨停但晋级率低、无主线持续性）
-  chaos:
-    max_promo_1to2_pct: 18.0
-    max_multi_lb_count: 15
-
-# 全市场情绪阶段 -> 仓位上限与核心交易原则
+# 大盘情绪温度五档 -> 仓位上限与核心交易原则
 position_matrix:
-  "启动期":
-    max_total_position_pct: 40
-    max_single_position_pct: 15
-    stance: "小仓位试错前排"
-    allowed_roles: ["日内先锋", "连板总龙头"]
-    avoid: "忌重仓梭哈、忌买后排跟风杂毛"
-  "发酵期":
-    max_total_position_pct: 70
-    max_single_position_pct: 25
-    stance: "顺势聚焦核心主线"
-    allowed_roles: ["连板总龙头", "趋势中军", "日内先锋"]
-    avoid: "忌频繁切杂毛，优先聚焦主线前排换手连板与中军"
-  "高潮期":
-    max_total_position_pct: 60
-    max_single_position_pct: 20
-    stance: "持筹者的盛宴，持币者忌盲目追高"
-    allowed_roles: ["连板总龙头", "趋势中军"]
-    avoid: "忌在高潮一致日追买后排缩量加速板，严防次日强分化"
-  "分化期":
-    max_total_position_pct: 40
-    max_single_position_pct: 15
-    stance: "去弱留强，盯弱转强核心与高低切换补涨"
-    allowed_roles: ["连板总龙头", "趋势中军", "补涨龙头"]
-    avoid: "忌留恋掉队跟风股，破位杂毛果断止损"
-  "退潮期":
+  "冰点":
     max_total_position_pct: 15
     max_single_position_pct: 10
-    stance: "管住手防守，等亏钱效应出清"
-    allowed_roles: ["补涨龙头"]
-    avoid: "忌因高位龙头跌了15%~20%就急着抄底接飞刀，中军放量重挫务必防守"
-  "冰点期":
-    max_total_position_pct: 20
-    max_single_position_pct: 10
-    stance: "严控仓位，轻仓观察冰点先手活口"
+    stance: "冰点防守，管住手等亏钱效应出清"
     allowed_roles: ["日内先锋"]
-    avoid: "忌重仓抄底老周期补跌股，只盯逆势早盘首板试错信号"
-  "混沌轮动期":
-    max_total_position_pct: 25
+    avoid: "忌重仓抄底老周期补跌股与高标接飞刀，仅盯逆势早盘首板或抱团活口"
+  "低迷":
+    max_total_position_pct: 30
     max_single_position_pct: 10
-    stance: "多看少动，防范一日游电风扇行情"
+    stance: "控仓观望，仅轻仓试错前排活口"
     allowed_roles: ["日内先锋", "补涨龙头"]
-    avoid: "忌追高一日游热点，等真正具备连板晋级率与梯队的主线走出"
+    avoid: "忌追高后排跟风与无持续性脉冲，破位杂毛果断止损"
+  "活跃":
+    max_total_position_pct: 60
+    max_single_position_pct: 20
+    stance: "聚焦主线核心，去弱留强顺势参与"
+    allowed_roles: ["连板总龙头", "趋势中军", "日内先锋"]
+    avoid: "忌频繁切杂毛与留恋掉队股，优先聚焦主线前排换手核心"
+  "火热":
+    max_total_position_pct: 70
+    max_single_position_pct: 25
+    stance: "情绪偏热顺势进攻，紧盯主线前排"
+    allowed_roles: ["连板总龙头", "趋势中军", "日内先锋"]
+    avoid: "忌追买后排缩量杂毛，聚焦核心连板与趋势中军"
+  "高潮":
+    max_total_position_pct: 60
+    max_single_position_pct: 20
+    stance: "高潮持筹者的盛宴，持币者忌盲目追高"
+    allowed_roles: ["连板总龙头", "趋势中军"]
+    avoid: "忌在高潮一致日追买后排缩量加速板，严防次日强分化"
 
 # 主线识别雷达参数
 theme_radar:
@@ -128,9 +96,9 @@ theme_clusters:
     sw2: []
     require_tech_affinity: true
   "泛消费与内需复苏":
-    concepts: ["海南自贸", "自由贸易港", "免税概念", "旅游酒店", "在线旅游", "旅游概念", "预制菜概念", "乳业", "新零售", "白酒", "文娱消费", "食品加工", "社区团购", "冷链物流", "冰雪经济", "水产养殖"]
-    sw1: ["社会服务", "商贸零售", "食品饮料"]
-    sw2: ["酒店餐饮", "旅游及景区", "一般零售", "饮料乳品", "食品加工", "休闲食品", "非白酒", "白酒Ⅱ"]
+    concepts: ["海南自贸", "自由贸易港", "免税概念", "旅游酒店", "在线旅游", "旅游概念", "预制菜概念", "乳业", "新零售", "白酒", "文娱消费", "食品加工", "社区团购", "冷链物流", "冰雪经济", "水产养殖", "智能家居", "啤酒概念", "宠物经济", "新消费", "谷子经济", "首发经济", "体育产业", "调味品概念", "网红经济", "家用电器"]
+    sw1: ["社会服务", "商贸零售", "食品饮料", "纺织服饰"]
+    sw2: ["酒店餐饮", "旅游及景区", "一般零售", "饮料乳品", "食品加工", "休闲食品", "非白酒", "白酒Ⅱ", "调味发酵品Ⅱ", "农产品加工", "家居用品", "小家电", "厨卫电器", "包装印刷", "服装家纺", "文娱用品", "饰品"]
     exclude_tech_primary: true
   "半导体国产替代":
     concepts: ["存储芯片", "光刻胶", "光刻机", "先进封装", "MCU芯片", "汽车芯片", "第三代半导体", "EDA概念", "PCB"]

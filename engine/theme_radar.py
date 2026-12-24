@@ -13,6 +13,7 @@ from .collectors.taxonomy import (
     _parse_hot_concepts_list,
     canonical_concept_name,
     get_theme_override_maps,
+    get_virtual_theme_rules,
     is_tech_affinity_stock,
     is_valid_concept,
     load_concept_meta_map,
@@ -930,5 +931,75 @@ def detect_emerging_broad_candidates(
             }
         )
     return results
+
+
+_GENERIC_NAME_CHARS = set(
+    "股份有限科技新材材料电气电子智能自动机械设备工业中天华大东国通海光德金恒正威信飞特安实控开集团联创发展建设医药能源汽车精密宏远江河湖山城新老高长双达三四五六七八九十百千万亿"
+)
+
+
+def detect_naming_clues(
+    trade_date: str,
+    *,
+    min_count: int = 3,
+    min_industries: int = 3,
+    top_n: int = 2,
+) -> list[dict[str, Any]]:
+    """自动嗅探跨至少 3 个申万一级行业的涨停股共享字根，用于辅助发现未知的生肖/命名玄学暗线（跳过已配置虚拟题材字符）。"""
+    zt_p = DAILY_BOARDS_DIR / trade_date / "zt_pool.parquet"
+    if not zt_p.exists():
+        return []
+    zt = pd.read_parquet(zt_p)
+    if zt.empty or "名称" not in zt.columns:
+        return []
+
+    covered_chars: set[str] = set()
+    for vr in get_virtual_theme_rules():
+        for k in ("core_re", "ext_re"):
+            pat = vr.get(k)
+            if pat is not None:
+                for ch in pat.pattern:
+                    if "\u4e00" <= ch <= "\u9fff":
+                        covered_chars.add(ch)
+
+    char_hits: dict[str, list[dict[str, Any]]] = {}
+    for _, r in zt.iterrows():
+        nm = str(r.get("名称", "") or "").strip()
+        if not nm or "ST" in nm.upper():
+            continue
+        sw1 = str(r.get("sw1", "") or r.get("所属行业", "") or "").strip()
+        lb = int(pd.to_numeric(r.get("连板数"), errors="coerce") or 1)
+        amt = round(float(pd.to_numeric(r.get("成交额"), errors="coerce") or 0.0) / 1e8, 2)
+        seen_ch: set[str] = set()
+        for ch in nm:
+            if not ("\u4e00" <= ch <= "\u9fff") or ch in _GENERIC_NAME_CHARS or ch in covered_chars or ch in seen_ch:
+                continue
+            seen_ch.add(ch)
+            char_hits.setdefault(ch, []).append(
+                {"name": nm, "lb_days": lb, "sw1": sw1, "amount_yi": amt}
+            )
+
+    clues: list[dict[str, Any]] = []
+    for ch, items in char_hits.items():
+        if len(items) < min_count:
+            continue
+        inds = {it["sw1"] for it in items if it["sw1"]}
+        if len(inds) < min_industries:
+            continue
+        max_lb = max(it["lb_days"] for it in items)
+        if len(items) < 4 and max_lb < 2:
+            continue
+        items_s = sorted(items, key=lambda x: (x["lb_days"], x["amount_yi"]), reverse=True)
+        clues.append(
+            {
+                "char": ch,
+                "zt_count": len(items_s),
+                "industry_count": len(inds),
+                "max_lb": max_lb,
+                "stocks_text": ", ".join(f"{it['name']}({it['lb_days']}板)" for it in items_s[:6]),
+            }
+        )
+    clues.sort(key=lambda x: (x["zt_count"], x["industry_count"], x["max_lb"]), reverse=True)
+    return clues[:top_n]
 
 

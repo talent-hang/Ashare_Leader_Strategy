@@ -22,8 +22,12 @@ from .market_stats import (
 from .taxonomy import (
     enrich_pool_with_taxonomy,
     ensure_stock_taxonomy,
+    extract_snapshot_from_pools,
     fetch_ths_concept_flow_and_meta,
+    inject_virtual_themes_to_pool,
     load_concept_meta_map,
+    load_stock_hot_snapshot,
+    save_stock_hot_snapshot,
     summarize_hot_concepts,
     summarize_hot_sw3_industries,
 )
@@ -254,19 +258,67 @@ def run_stage1_daily(
     for sub in (zt_df, prev_zt_df, zb_df, dt_df):
         if not sub.empty and "code" in sub.columns:
             all_pool_codes.extend(sub["code"].tolist())
+    norm_pool_codes = sorted({normalize_code(c) for c in all_pool_codes if normalize_code(c).isdigit()})
 
-    if all_pool_codes:
-        tax_df = ensure_stock_taxonomy(
-            all_pool_codes,
-            fetch_hot_kw=is_latest and bool(tax_cfg.get("fetch_hot_keywords_on_latest", True)),
-            cache_ttl_days=int(tax_cfg.get("cache_ttl_days", 90)),
-            request_interval_sec=float(tax_cfg.get("request_interval_sec", 0.08)),
-            logger=logger,
-        )
-        zt_df = enrich_pool_with_taxonomy(zt_df, tax_df)
-        prev_zt_df = enrich_pool_with_taxonomy(prev_zt_df, tax_df)
-        zb_df = enrich_pool_with_taxonomy(zb_df, tax_df)
-        dt_df = enrich_pool_with_taxonomy(dt_df, tax_df)
+    hot_snapshot_path = themes_dir / "stock_hot_snapshot.parquet"
+    if norm_pool_codes:
+        tax_df = pd.DataFrame()
+        if is_latest:
+            tax_df = ensure_stock_taxonomy(
+                norm_pool_codes,
+                fetch_hot_kw=bool(tax_cfg.get("fetch_hot_keywords_on_latest", True)),
+                cache_ttl_days=int(tax_cfg.get("cache_ttl_days", 90)),
+                request_interval_sec=float(tax_cfg.get("request_interval_sec", 0.08)),
+                logger=logger,
+            )
+            save_stock_hot_snapshot(hot_snapshot_path, tax_df, date_dash)
+        else:
+            # 历史交易日回放严禁混入今日最新热词：优先读当日热词快照；若尚未单独落盘，先从已有池文件中固化提取
+            snap_df = load_stock_hot_snapshot(hot_snapshot_path) if not force else pd.DataFrame()
+            if snap_df.empty:
+                snap_df = extract_snapshot_from_pools([zt_df, prev_zt_df, zb_df, dt_df], date_dash)
+                if not snap_df.empty:
+                    save_stock_hot_snapshot(hot_snapshot_path, snap_df, date_dash)
+                    logger.info("已从历史池固化当日热词快照（防前视偏差）: %s (%d 条)", hot_snapshot_path, len(snap_df))
+
+            snap_codes = set(snap_df["code"].tolist()) if (not snap_df.empty and "code" in snap_df.columns) else set()
+            missing_codes = [c for c in norm_pool_codes if c not in snap_codes]
+            if missing_codes:
+                static_df = ensure_stock_taxonomy(
+                    missing_codes,
+                    fetch_hot_kw=False,
+                    cache_ttl_days=int(tax_cfg.get("cache_ttl_days", 90)),
+                    request_interval_sec=float(tax_cfg.get("request_interval_sec", 0.08)),
+                    logger=logger,
+                )
+                if not static_df.empty:
+                    static_df = static_df.copy()
+                    # 历史补缺只用静态 F10 概念与申万行业，清空全局最新热词防前视污染
+                    static_df["hot_concepts"] = ""
+                    static_df["top_hot_concept"] = ""
+                    tax_df = pd.concat([snap_df, static_df], ignore_index=True) if not snap_df.empty else static_df
+                else:
+                    tax_df = snap_df
+            else:
+                tax_df = snap_df
+            if not tax_df.empty and not hot_snapshot_path.exists():
+                save_stock_hot_snapshot(hot_snapshot_path, tax_df, date_dash)
+
+        if not tax_df.empty:
+            zt_df = enrich_pool_with_taxonomy(zt_df, tax_df)
+            prev_zt_df = enrich_pool_with_taxonomy(prev_zt_df, tax_df)
+            zb_df = enrich_pool_with_taxonomy(zb_df, tax_df)
+            dt_df = enrich_pool_with_taxonomy(dt_df, tax_df)
+            for _df in (zt_df, prev_zt_df, zb_df, dt_df):
+                if not _df.empty and "所属行业" in _df.columns and "sw2" in _df.columns:
+                    _empty_ind = _df["所属行业"].fillna("").astype(str).str.strip() == ""
+                    if _empty_ind.any():
+                        _df.loc[_empty_ind, "所属行业"] = _df.loc[_empty_ind, "sw2"].fillna("").astype(str)
+
+    zt_df = inject_virtual_themes_to_pool(zt_df)
+    prev_zt_df = inject_virtual_themes_to_pool(prev_zt_df)
+    zb_df = inject_virtual_themes_to_pool(zb_df)
+    dt_df = inject_virtual_themes_to_pool(dt_df)
 
     save_dataframe(zt_df, zt_path, export_csv=export_csv)
     save_dataframe(prev_zt_df, prev_zt_path, export_csv=export_csv)

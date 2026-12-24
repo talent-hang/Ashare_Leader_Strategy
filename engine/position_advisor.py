@@ -66,16 +66,16 @@ def advise_position(
             f"监测到主线内 {core_weak_alerts_count} 只核心标的大面/跌停，触发风控减仓修正（上限→{max_total}%）"
         )
 
-    # 规则叠加 2：大盘与主线共振发酵期，允许小幅提高聚焦度
+    # 规则叠加 2：大盘偏暖/火热且核心主线发酵，允许小幅提高聚焦度
     if (
-        stage == "发酵期"
+        stage in ("活跃", "火热")
         and primary_theme_cycle
         and primary_theme_cycle.stage == "发酵期"
         and core_weak_alerts_count == 0
     ):
         max_total = min(80, max_total + 10)
         overrides.append(
-            f"全市场与核心主线「{primary_theme_cycle.concept}」共振发酵，可适度聚焦至 {max_total}%"
+            f"大盘温度「{stage}」且核心主线「{primary_theme_cycle.concept}」发酵，可适度聚焦至 {max_total}%"
         )
 
     return PositionAdvice(

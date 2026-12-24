@@ -29,6 +29,7 @@
     const firstMode = opts.firstBoardMode || "all";
     const themeCodeSets = opts.themeCodeSets || {};
     const watchSet = new Set(opts.watchConcepts || []);
+    const focusMetaMap = opts.focusMetaMap || {};
     const starredCodes = opts.starredCodes || new Set();
     const maxLb = ladder.levels.length ? ladder.levels[0].lb_days : 0;
 
@@ -93,8 +94,12 @@
           ${hlItems.map(item => {
             const cn = item.concept;
             const star = watchSet.has(cn) ? "★ " : "";
-            const badge = item.isEbb ? `<span class="hl-corner-badge">老主线</span>` : "";
-            return `<button class="hl-btn ${hlConcept === cn ? "active" : ""}" data-ladder-hl="${cn}">${star}${cn} (${item.count})${badge}</button>`;
+            const focusTip = (!item.isEbb && focusMetaMap[cn]) || "";
+            const badge = item.isEbb
+              ? `<span class="hl-corner-badge">老主线</span>`
+              : (focusTip ? `<span class="hl-corner-badge hl-corner-focus">重点关注</span>` : "");
+            const titleAttr = focusTip ? ` title="${focusTip}"` : "";
+            return `<button class="hl-btn ${hlConcept === cn ? "active" : ""}" data-ladder-hl="${cn}"${titleAttr}>${star}${cn} (${item.count})${badge}</button>`;
           }).join("")}
         </div>
         ${firstTotal > 0 ? `

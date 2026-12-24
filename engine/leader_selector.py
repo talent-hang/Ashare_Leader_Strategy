@@ -21,8 +21,10 @@ from .collectors.taxonomy import (
     _split_concepts,
     canonical_concept_name,
     get_theme_override_maps,
+    get_virtual_theme_rules,
     is_tech_affinity_stock,
     is_valid_concept,
+    match_virtual_themes_for_stock,
 )
 from .collectors.utils import is_elastic_board, normalize_code
 from .intraday_analyzer import IntradayContext, IntradayProfile, analyze_stock_intraday
@@ -329,11 +331,16 @@ def _extract_roles_from_subsets(
         target_canon = canonical_concept_name(label)
         ovr_maps = get_theme_override_maps()
         core_ovr_set = ovr_maps["theme_core"].get(target_canon, set())
+        vrules = get_virtual_theme_rules()
         weights: list[float] = []
         for _, row_w in work.iterrows():
             code6 = normalize_code(str(row_w.get("code", "")))
             if code6 in core_ovr_set:
                 weights.append(1.0)
+                continue
+            vm = match_virtual_themes_for_stock(code6, str(row_w.get("名称", "") or ""), vrules)
+            if target_canon in vm:
+                weights.append(vm[target_canon])
                 continue
             c_list = _split_concepts(row_w.get("concepts"))
             p_set = set(_split_concepts(row_w.get("precise_concepts")))
@@ -463,8 +470,17 @@ def _extract_roles_from_subsets(
             amt_yi = round(_num(r.get("成交额")) / 1e8, 2)
             mv_yi = round(_num(r.get("流通市值")) / 1e8, 2)
             pct = round(_num(r.get("涨跌幅")), 2)
-            if amt_yi >= min_tp_amt and mv_yi >= min_tp_mv and pct >= -2.0:
-                tags = ["百亿趋势承接" if amt_yi >= 80.0 else "大容量趋势承接"]
+            prev_lb = int(_num(r.get("昨日连板数"), 1))
+            is_std_pillar = amt_yi >= min_tp_amt and mv_yi >= min_tp_mv and pct >= -2.0
+            is_broken_leader = (
+                (prev_lb >= 3 and amt_yi >= 10.0 and pct >= -2.0)
+                or (prev_lb >= 2 and amt_yi >= 15.0 and pct >= 3.0)
+            )
+            if is_std_pillar or is_broken_leader:
+                if is_std_pillar:
+                    tags = ["百亿趋势承接" if amt_yi >= 80.0 else "大容量趋势承接"]
+                else:
+                    tags = [f"昨{prev_lb}板断板反核承接" if pct >= 5.0 else f"昨{prev_lb}板断板强承接"]
                 driver = _detect_primary_driver(r, label, active_theme_scores)
                 if not is_cluster and driver and driver != label:
                     tags.append(f"主驱动:{driver}")
@@ -487,7 +503,7 @@ def _extract_roles_from_subsets(
                     action_hint=_build_action_hint("趋势中军", theme_stage, tags),
                     primary_driver=driver,
                 )
-                pillar_candidates.append((amt_yi, card))
+                pillar_candidates.append((amt_yi + (prev_lb * 8.0 if is_broken_leader else 0.0), card))
 
     pillar_candidates.sort(key=lambda x: x[0], reverse=True)
     seen_tp: set[str] = set()
@@ -539,10 +555,12 @@ def _extract_roles_from_subsets(
         result.intraday_pioneers.append(_make_card(r, "日内先锋", tags))
         assigned_codes.add(str(r["code"]))
 
-    # 4. 补涨龙头（高低切换龙）：单题材不再重复放入已是先锋的标的
-    allow_catchup = (theme_stage in ("高潮期", "分化期", "退潮期")) or (peak_lb_recent >= 4) or (max_lb >= 4)
+    # 4. 补涨龙头（高低切换龙）：仅当板块内存在真实高度差（max_lb>=2 且候选低于当前最高板）才区分，全1板日不强分补涨
+    allow_catchup = (max_lb >= 2) and (
+        (theme_stage in ("高潮期", "分化期", "退潮期")) or (peak_lb_recent >= 4) or (max_lb >= 4)
+    )
     if allow_catchup:
-        max_cu_lb = int(cu_cfg.get("max_lb_days", 4))
+        max_cu_lb = min(int(cu_cfg.get("max_lb_days", 4)), max_lb - 1)
         max_prior_5d = int(cu_cfg.get("max_prior_zt_5d", 1))
         max_cu_mv = float(cu_cfg.get("max_mv_yi", 200.0))
 
@@ -602,8 +620,11 @@ def analyze_theme_roles(
     alias_set = {canon_c} | {canonical_concept_name(a) for a in (merged_aliases or []) if str(a).strip()}
     ovr = get_theme_override_maps()
     core_codes = ovr["theme_core"].get(canon_c, set())
-    excl_codes = ovr["theme_exclude"].get(canon_c, set())
+    excl_map = ovr["theme_exclude"]
+    excl_codes = excl_map.get(canon_c, set())
     require_tech = canon_c in TECH_AFFINITY_CONCEPTS
+    vrules = get_virtual_theme_rules()
+    vnames = {vr["name"] for vr in vrules}
 
     def _match_theme(df: pd.DataFrame) -> pd.DataFrame:
         if df.empty:
@@ -616,7 +637,9 @@ def analyze_theme_roles(
             if cd in core_codes:
                 keep_idx.append(idx_r)
                 continue
-            if not _has_concept(r.get("concepts"), alias_set):
+            eff_aliases = {a for a in alias_set if cd not in excl_map.get(a, set())}
+            vm = match_virtual_themes_for_stock(cd, str(r.get("名称", "") or ""), vrules) if (eff_aliases & vnames) else {}
+            if not eff_aliases or (not _has_concept(r.get("concepts"), eff_aliases) and not (set(vm) & eff_aliases)):
                 continue
             if require_tech:
                 h_list = _parse_hot_concepts_list(r.get("hot_concepts"))

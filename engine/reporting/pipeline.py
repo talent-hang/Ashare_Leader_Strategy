@@ -30,6 +30,7 @@ from ..theme_radar import (
     classify_theme_resonance,
     detect_emerging_broad_candidates,
     detect_main_themes,
+    detect_naming_clues,
     detect_recent_ebb_mainlines,
     detect_theme_clusters,
     get_broad_sector_reference,
@@ -155,6 +156,7 @@ def run_daily_engine(
         trade_date, rules=cycle_rules, extra_watch_concepts=extra_watch_concepts, over_fetch=16
     )
     broad_refs = get_broad_sector_reference(trade_date, top_n=5)
+    broad_refs["naming_clues"] = detect_naming_clues(trade_date)
     market_sentiment = analyze_market_sentiment(trade_date, themes=themes + clusters, rules=cycle_rules)
 
     intraday_ctx = IntradayContext(trade_date)
@@ -202,7 +204,7 @@ def run_daily_engine(
         )
         if _is_persistent_ebb(t.concept, t.history, t_cycle.stage, cycle_rules):
             continue
-        if t_cycle.stage == "退潮期" and t.zt_count <= 2 and t.concept not in watch_set:
+        if t_cycle.stage == "退潮期" and t.zt_count <= 4 and t.concept not in watch_set:
             demoted_ebb_candidates.append((t, t_cycle))
             continue
         active_themes.append(t)
@@ -271,13 +273,16 @@ def run_daily_engine(
         )
 
     active_names = {t.concept for t in themes}
+    active_and_merged = set(active_names)
+    for t in themes:
+        active_and_merged.update(t.merged_aliases or [])
     ebb_mainlines: list[ThemeSignal] = []
     ebb_cycles: dict[str, ThemeCycleStatus] = {}
     ebb_roles: dict[str, ThemeRoleAnalysis] = {}
     seen_ebb: set[str] = set()
 
     for em, e_cycle in demoted_ebb_candidates:
-        if em.concept in active_names or em.concept in seen_ebb:
+        if em.concept in active_and_merged or em.concept in seen_ebb:
             continue
         seen_ebb.add(em.concept)
         ebb_mainlines.append(em)
@@ -295,11 +300,11 @@ def run_daily_engine(
         ebb_roles[em.concept] = e_ra
 
     for em in detect_recent_ebb_mainlines(
-        trade_date, exclude_concepts=active_names | seen_ebb, min_peak_zt=8, top_n=10
+        trade_date, exclude_concepts=active_and_merged | seen_ebb, min_peak_zt=8, top_n=10
     ):
         if len(ebb_mainlines) >= 5:
             break
-        if em.concept in active_names or em.concept in seen_ebb:
+        if em.concept in active_and_merged or em.concept in seen_ebb:
             continue
         weak_alerts = detect_concept_weak_alerts(trade_date, em.concept, rules=leader_rules)
         ld_names = [a.name for a in weak_alerts if a.status == "跌停"]
@@ -429,8 +434,8 @@ def run_daily_engine(
                     force=False,
                     logger=logging.getLogger(__name__),
                 )
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.getLogger(__name__).warning("更新 %s 连板天梯与核心标的个股 K 线包失败: %s", trade_date, exc)
 
         theme_rows = []
         for rank_i, t in enumerate(themes, start=1):

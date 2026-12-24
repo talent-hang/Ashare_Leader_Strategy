@@ -364,7 +364,10 @@ def compute_and_append_market_stats(
         multi_lb_count = int((lb_series >= 2).sum())
 
     prev_zt_avg_pct = None
+    prev_zt_first_avg_pct = None
+    prev_zt_high_avg_pct = None
     prev_zt_big_loss_count = 0
+    prev_zt_severe_loss_count = 0
     promo_rate_all = None
     promo_rate_1to2 = None
     promo_rate_high = None
@@ -374,6 +377,15 @@ def compute_and_append_market_stats(
         if prev_pct.notna().any():
             prev_zt_avg_pct = round(float(prev_pct.mean()), 2)
             prev_zt_big_loss_count = int((prev_pct <= -5.0).sum())
+            prev_zt_severe_loss_count = int((prev_pct <= -7.0).sum())
+            if "昨日连板数" in prev_zt_df.columns:
+                prev_lb_num = to_numeric_safe(prev_zt_df["昨日连板数"]).fillna(1)
+                first_pct = prev_pct[(prev_lb_num == 1) & prev_pct.notna()]
+                high_pct = prev_pct[(prev_lb_num >= 2) & prev_pct.notna()]
+                if not first_pct.empty:
+                    prev_zt_first_avg_pct = round(float(first_pct.mean()), 2)
+                if not high_pct.empty:
+                    prev_zt_high_avg_pct = round(float(high_pct.mean()), 2)
 
         today_zt_codes = (
             set(zt_df["code"].tolist()) if (not zt_df.empty and "code" in zt_df.columns) else set()
@@ -470,7 +482,10 @@ def compute_and_append_market_stats(
         "multi_lb_count": multi_lb_count,
         "prev_zt_count": prev_zt_count,
         "prev_zt_avg_pct": prev_zt_avg_pct,
+        "prev_zt_first_avg_pct": prev_zt_first_avg_pct,
+        "prev_zt_high_avg_pct": prev_zt_high_avg_pct,
         "prev_zt_big_loss_count": prev_zt_big_loss_count,
+        "prev_zt_severe_loss_count": prev_zt_severe_loss_count,
         "promo_rate_all_pct": promo_rate_all,
         "promo_rate_1to2_pct": promo_rate_1to2,
         "promo_rate_high_pct": promo_rate_high,

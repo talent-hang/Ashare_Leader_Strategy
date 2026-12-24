@@ -3,30 +3,44 @@
   const App = window.ReviewApp;
   const Charts = window.ReportCharts;
 
-  function buildStageActionVerdict(stage, maxPos) {
-    const s = String(stage || "");
-    if (s.includes("发酵")) return { label: "适合聚焦出手", cls: "tag-hot", tone: "tone-up" };
-    if (s.includes("启动")) return { label: "适合试错先手", cls: "tag-hot", tone: "tone-up" };
-    if (s.includes("高潮")) return { label: "持筹去弱留强 · 忌追高", cls: "tag-driver", tone: "tone-warn" };
-    if (s.includes("分化")) return { label: "分歧低吸前排核心", cls: "tag-driver", tone: "tone-accent" };
-    if (s.includes("冰点")) return { label: "不宜重仓 · 轻仓试错活口", cls: "tag-alert", tone: "tone-down" };
-    if (s.includes("退潮")) return { label: "不建议出手 · 防守避险", cls: "tag-alert", tone: "tone-down" };
-    return {
-      label: Number(maxPos || 0) >= 50 ? "适度参与轮动" : "控仓观察等待主线",
-      cls: "",
-      tone: "tone-accent",
-    };
+  function stageToneClass(stage) {
+    const cls = (App.utils && App.utils.stageClass) ? App.utils.stageClass(stage) : "stage-chaos";
+    return cls.replace(/^stage-/, "stage-tone-");
+  }
+
+  function classifyDiagPolarity(raw) {
+    const txt = String(raw || "");
+    if (/亏钱效应出清|骤降至\s*\d+\s*家|回暖|回升|修复至|转正至|一致加速|全面高潮|做多情绪火热|赚钱效应活跃|大幅升温|零炸板零跌停|晋级率高达|强势反包|主线题材具备持续性|主线具备持续性|共振发酵|普涨共振|主线确立|良性分歧转一致|强普涨共振|新周期启动试错窗口|放量承接活跃/.test(txt)) {
+      return "good";
+    }
+    if (/亏钱效应(持续扩散|大面积蔓延|仍在释放)|跌停(?!仅\s*[0-5]\s*家)|未充分出清|承压|压缩至|缩量博弈|坍塌|负反馈|压制明显|普跌|分歧(明显)?加大|偏高|掉队|仅剩|仅\s*\d|跌至|骤降|回落|重伤大面|重挫|低迷(?!弱修复)|冰点防守|硬压至冰点|封顶为低迷|缺乏持续|电风扇|一日游|避险|退潮|谨防|严防|警惕|强制压降|风控减仓|急杀|高位降温/.test(txt)) {
+      return "risk";
+    }
+    return "neutral";
   }
 
   function highlightDiagText(raw) {
-    let txt = String(raw || "");
-    txt = txt.replace(/([+-]\d+(?:\.\d+)?%)/g, m => {
-      const cls = m.startsWith("-") ? "hl-diag-down" : "hl-diag-up";
-      return `<span class="${cls}">${m}</span>`;
+    const src = String(raw || "");
+    const polarity = classifyDiagPolarity(src);
+    const numCls = polarity === "risk" ? "hl-diag-down" : polarity === "good" ? "hl-diag-up" : "hl-num";
+    const tokenRe = /(\d+(?:\.\d+)?\s*→\s*\d+(?:\.\d+)?\s*(?:家|只|亿|板|分|%))|([+-]?\d+(?:\.\d+)?%)|(\d+(?:\.\d+)?\s*(?:家|只|亿|板|分|日|天))|(亏钱效应持续扩散|亏钱效应大面积蔓延|梯队承接坍塌|接力全面负反馈|空间压制明显|普跌特征明显|普跌共振|高标\/接力负反馈较重|盘中分歧明显加大|活跃中分歧加大|跟风杂毛(?:开始掉队|加速掉队|承压)|仍未充分出清|高位接力承压|压缩至|缩量博弈|缺乏持续大主线引领|电风扇特征|防范一日游|退潮确认|冰点急杀|低迷急杀|高位降温回落|冰点防守区间|由冰点大幅修复|低迷弱修复|情绪偏冷走弱|硬压至冰点|封顶为低迷|转入退潮首日|主动退潮释放期|持续冰点出清|冰点出清|冰点转折先手|冰点转折启动\/修复窗口|新周期启动试错窗口|亏钱效应出清|大幅升温|赚钱效应活跃|做多情绪火热|全面高潮|一致加速|持筹盛宴|分歧转一致聚焦核心|良性分歧转一致|强普涨共振|普涨共振|强势反包|主线题材具备持续性|主线具备持续性|去弱留强|共振发酵|情绪局部回暖|放量承接活跃|防次日分歧)/g;
+    const html = src.replace(tokenRe, (m, arrow, pct, unit, kw) => {
+      if (arrow) return `<b class="${numCls} hl-mono">${arrow}</b>`;
+      if (pct) {
+        const cls = pct.startsWith("-") ? "hl-diag-down" : pct.startsWith("+") ? "hl-diag-up" : numCls;
+        return `<b class="${cls} hl-mono">${pct}</b>`;
+      }
+      if (unit) {
+        const uCls = unit.trim().endsWith("亿") ? "hl-num" : numCls;
+        return `<b class="${uCls} hl-mono">${unit}</b>`;
+      }
+      if (kw) {
+        const isRiskKw = /亏钱效应持续扩散|亏钱效应大面积蔓延|梯队承接坍塌|接力全面负反馈|空间压制明显|普跌特征明显|普跌共振|高标\/接力负反馈较重|盘中分歧明显加大|活跃中分歧加大|跟风杂毛|仍未充分出清|高位接力承压|压缩至|缩量博弈|缺乏持续大主线引领|电风扇特征|防范一日游|退潮确认|冰点急杀|低迷急杀|高位降温回落|冰点防守区间|情绪偏冷走弱|硬压至冰点|封顶为低迷|转入退潮首日|主动退潮释放期|防次日分歧/.test(kw);
+        return `<span class="${isRiskKw ? "hl-diag-key-risk" : "hl-diag-key"}">${kw}</span>`;
+      }
+      return m;
     });
-    txt = txt.replace(/(\d+(?:\.\d+)?\s*(?:家|亿|板))/g, '<b class="hl-num">$1</b>');
-    txt = txt.replace(/(冰点出清|冰点转折先手|高潮分化|全面退潮|主线发酵|共振启动|连板接力)/g, '<span class="hl-diag-key">$1</span>');
-    return txt;
+    return { html, polarity };
   }
 
   function renderScoreSparkChart(series, currentDate, accentColor) {
@@ -53,10 +67,19 @@
     const areaPath = pts.length >= 2
       ? `${linePath} L${pts[pts.length - 1].x.toFixed(2)},${(pt + ch).toFixed(2)} L${pts[0].x.toFixed(2)},${(pt + ch).toFixed(2)} Z`
       : "";
-    // 用 vector-effect="non-scaling-stroke" + round linecap 绘制圆点，避免 preserveAspectRatio="none" 横向拉伸成椭圆
+    // 用绿->黄->红纵向渐变描绘近 30 日情绪温度起伏，圆点同步各日档位色
+    const scoreToColor = (s) => {
+      const v = Number(s || 0);
+      if (v >= 88) return "var(--temp-climax)";
+      if (v >= 70) return "var(--temp-hot)";
+      if (v >= 45) return "var(--temp-active)";
+      if (v >= 20) return "var(--temp-slump)";
+      return "var(--temp-ice)";
+    };
     const dots = pts.map(p => {
       const isCur = p.d === currentDate;
-      return `<path d="M${p.x.toFixed(2)},${p.y.toFixed(2)} h0.01" fill="none" stroke="${isCur ? (accentColor || 'var(--warn)') : 'var(--warn)'}" stroke-width="${isCur ? 7 : 4.2}" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+      const dotColor = isCur ? (accentColor || scoreToColor(p.s)) : scoreToColor(p.s);
+      return `<path d="M${p.x.toFixed(2)},${p.y.toFixed(2)} h0.01" fill="none" stroke="${dotColor}" stroke-width="${isCur ? 7.5 : 4.2}" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
     }).join("");
 
     const firstD = viewSeries[0].trade_date.slice(5);
@@ -73,11 +96,25 @@
           <span class="mono muted">区间 ${minS} ~ ${maxS}</span>
         </div>
         <svg class="temp-trend-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">
+          <defs>
+            <linearGradient id="tempLineGrad" x1="0" y1="${(pt + ch).toFixed(1)}" x2="0" y2="${pt.toFixed(1)}" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--temp-ice)"/>
+              <stop offset="32%" stop-color="var(--temp-slump)"/>
+              <stop offset="57%" stop-color="var(--temp-active)"/>
+              <stop offset="79%" stop-color="var(--temp-hot)"/>
+              <stop offset="100%" stop-color="var(--temp-climax)"/>
+            </linearGradient>
+            <linearGradient id="tempAreaGrad" x1="0" y1="${(pt + ch).toFixed(1)}" x2="0" y2="${pt.toFixed(1)}" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="var(--temp-ice)" stop-opacity="0.16"/>
+              <stop offset="50%" stop-color="var(--temp-active)" stop-opacity="0.13"/>
+              <stop offset="100%" stop-color="var(--temp-climax)" stop-opacity="0.22"/>
+            </linearGradient>
+          </defs>
           <line x1="0" y1="${sy(100).toFixed(1)}" x2="${W}" y2="${sy(100).toFixed(1)}" stroke="var(--border)" stroke-dasharray="2,2" stroke-opacity="0.45" vector-effect="non-scaling-stroke"/>
           <line x1="0" y1="${sy(50).toFixed(1)}" x2="${W}" y2="${sy(50).toFixed(1)}" stroke="var(--border)" stroke-dasharray="3,2" stroke-opacity="0.7" vector-effect="non-scaling-stroke"/>
           <line x1="0" y1="${(pt + ch).toFixed(1)}" x2="${W}" y2="${(pt + ch).toFixed(1)}" stroke="var(--border)" vector-effect="non-scaling-stroke"/>
-          ${areaPath ? `<path d="${areaPath}" fill="var(--warn)" fill-opacity="0.12"/>` : ""}
-          <path d="${linePath}" fill="none" stroke="var(--warn)" stroke-width="1.9" vector-effect="non-scaling-stroke"/>
+          ${areaPath ? `<path d="${areaPath}" fill="url(#tempAreaGrad)"/>` : ""}
+          <path d="${linePath}" fill="none" stroke="url(#tempLineGrad)" stroke-width="2" vector-effect="non-scaling-stroke"/>
           ${dots}
           ${hits}
         </svg>
@@ -820,12 +857,88 @@
       : "";
     const szSum = idxSum.sz399001 || {};
     const microSum = idxSum.ths883418 || {};
-    const scoreColorVar = ms.score >= 70 ? "var(--up)" : ms.score >= 45 ? "var(--warn)" : "var(--down)";
+    const scoreColorVar = ms.score >= 88
+      ? "var(--temp-climax)"
+      : ms.score >= 70
+      ? "var(--temp-hot)"
+      : ms.score >= 45
+      ? "var(--temp-active)"
+      : ms.score >= 20
+      ? "var(--temp-slump)"
+      : "var(--temp-ice)";
 
-    const actionVerdict = buildStageActionVerdict(ms.stage, adv.max_total_position_pct);
-    const allowedRolesTxt = (adv.allowed_roles && adv.allowed_roles.length) ? adv.allowed_roles.join(" / ") : "核心活口";
-    const oneLineSummary = `大盘与短线情绪处于<span class="hl-stage ${actionVerdict.tone}">【${ms.stage}】</span>（温度 <span class="hl-num">${ms.score}/100</span>），${adv.stance || "控制节奏"}；建议总仓位上限 <span class="hl-pos">${adv.max_total_position_pct ?? "-"}%</span>（单票 <span class="hl-num">${adv.max_single_position_pct ?? "-"}%</span>），优先聚焦 <span class="hl-role">${allowedRolesTxt}</span>${adv.avoid_warning ? `，<span class="hl-warn-txt">${adv.avoid_warning}</span>` : ""}。`;
-    const diagPoints = [...(ms.reasons || []), ...(adv.risk_overrides || [])];
+    const stageTone = stageToneClass(ms.stage);
+    const isDefensive = /冰点|退潮/.test(ms.stage || "");
+    const isSlump = /低迷/.test(ms.stage || "");
+    const isAttack = /活跃|火热|发酵|启动/.test(ms.stage || "");
+    const stanceText = adv.stance || (isDefensive ? "冰点防守" : isSlump ? "控仓观望" : isAttack ? "聚焦前排核心" : "高潮忌追高");
+
+    const fmtThemeTag = (item) => {
+      if (!item || !item.concept) return "";
+      const stShort = String(item.stage || "").replace(/期$/, "");
+      const metaParts = [];
+      if (stShort) metaParts.push(stShort);
+      if (item.zt_count !== undefined && item.zt_count !== null) metaParts.push(`${item.zt_count}家`);
+      return metaParts.length
+        ? `<b class="hl-entity">${item.concept}</b><span class="hl-meta">(${metaParts.join("·")})</span>`
+        : `<b class="hl-entity">${item.concept}</b>`;
+    };
+
+    const allThemes = D.themes || [];
+    const activeCluster = (D.clusters || []).find(c => c && c.concept && c.stage !== "退潮期" && Number(c.zt_count || 0) > 0) || null;
+    const activeThemes = allThemes.filter(t => t && t.concept && t.stage !== "退潮期" && Number(t.zt_count || 0) > 0).slice(0, 2);
+    const ebbNameSet = new Set();
+    const ebbNames = [];
+    const pushEbb = (nm) => {
+      if (nm && !ebbNameSet.has(nm)) {
+        ebbNameSet.add(nm);
+        ebbNames.push(nm);
+      }
+    };
+    allThemes.filter(t => t && t.stage === "退潮期").forEach(t => pushEbb(t.concept));
+    (D.ebb_mainlines || []).forEach(e => pushEbb(e && e.concept));
+    const ebbDisplay = ebbNames.slice(0, 3);
+
+    const topLvl = (D.ladder && D.ladder.levels && D.ladder.levels.length) ? D.ladder.levels[0] : null;
+    const topLeaders = topLvl && Array.isArray(topLvl.stocks)
+      ? topLvl.stocks.map(s => s.name).filter(Boolean).slice(0, 2)
+      : [];
+    const maxLb = m.max_lb || (topLvl && topLvl.lb_days);
+
+    const summaryClauses = [];
+    const dirTags = [];
+    if (activeCluster) dirTags.push(fmtThemeTag(activeCluster));
+    activeThemes.forEach(t => {
+      if (!activeCluster || t.concept !== activeCluster.concept) dirTags.push(fmtThemeTag(t));
+    });
+    if (dirTags.length) {
+      const dirLabel = isDefensive ? "逆势方向仅剩" : isSlump ? "局部活跃" : isAttack ? "聚焦主线" : "活跃方向";
+      summaryClauses.push(`${dirLabel} ${dirTags.slice(0, 3).join("、")}`);
+    }
+    if (maxLb !== null && maxLb !== undefined && Number(maxLb) > 0) {
+      const leaderTxt = topLeaders.length
+        ? `<b class="hl-entity">${topLeaders.join(" / ")}</b><span class="hl-meta">(${maxLb}板)</span>`
+        : `<b class="hl-entity">${maxLb}板</b>`;
+      if (isDefensive) {
+        summaryClauses.push(`最高板 ${leaderTxt} 仅作情绪风向标`);
+      } else if (isAttack) {
+        summaryClauses.push(`盯紧最高板 ${leaderTxt} 弱转强承接`);
+      } else {
+        summaryClauses.push(`观察最高板 ${leaderTxt} 承接`);
+      }
+    }
+    if (ebbDisplay.length) {
+      summaryClauses.push(`规避退潮 <b class="hl-ebb">${ebbDisplay.join(" / ")}</b>`);
+    }
+    const avoidLine = adv.avoid_warning ? `${String(adv.avoid_warning).replace(/[。；\s]+$/, "")}` : "";
+    const secondSentenceParts = [];
+    if (summaryClauses.length) secondSentenceParts.push(`${summaryClauses.join("；")}。`);
+    if (avoidLine) secondSentenceParts.push(`<span class="hl-avoid">${avoidLine}。</span>`);
+
+    const posTxt = adv.max_total_position_pct !== undefined && adv.max_total_position_pct !== null
+      ? `建议 总仓 ≤ ${adv.max_total_position_pct}%${adv.max_single_position_pct ? ` ｜ 单票 ≤ ${adv.max_single_position_pct}%` : ""}`
+      : "";
+    const diagPoints = [...(ms.reasons || []), ...(adv.risk_overrides || [])].map(highlightDiagText);
 
     const html = `
       <div class="section" id="sec-overview">
@@ -834,22 +947,16 @@
         </div>
 
         <div class="subhead" id="sub-conclusion">1.1 情绪结论与诊断</div>
-        <div class="card diag-strip-card overview-conclusion-card">
+        <div class="card diag-strip-card overview-conclusion-card ${stageTone}">
           <div class="conclusion-head">
-            <div class="conclusion-badges">
-              <span class="badge ${stageClass(ms.stage)}">${ms.stage} · ${ms.score}/100</span>
-              <span class="tag ${actionVerdict.cls}">出手判断：${actionVerdict.label}</span>
-              <span class="tag">建议仓位 ≤ ${adv.max_total_position_pct ?? "-"}%</span>
-            </div>
+            <b class="conclusion-verdict ${stageTone}">${stanceText}</b>
+            ${posTxt ? `<span class="conclusion-pos-pill">${posTxt}</span>` : ""}
           </div>
-          <div class="conclusion-line">${oneLineSummary}</div>
+          ${secondSentenceParts.length ? `<div class="conclusion-line">${secondSentenceParts.join(" ")}</div>` : ""}
           ${diagPoints.length ? `
-            <div class="conclusion-diag-wrap">
-              <div class="kpi-label"><span>当日大盘情绪诊断要点</span></div>
-              <ul class="diag-inline">
-                ${diagPoints.map(r => `<li>${highlightDiagText(r)}</li>`).join("")}
-              </ul>
-            </div>
+            <ul class="diag-points">
+              ${diagPoints.map(dp => `<li class="dp-${dp.polarity}">${dp.html}</li>`).join("")}
+            </ul>
           ` : ""}
         </div>
 

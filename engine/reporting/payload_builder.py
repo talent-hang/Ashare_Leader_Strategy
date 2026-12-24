@@ -19,7 +19,7 @@ from ..intraday_analyzer import (
 from ..leader_selector import StockRoleCard, ThemeRoleAnalysis
 from ..paths import DAILY_BOARDS_DIR, MARKET_STATS_PATH, RESULTS_DIR
 from ..position_advisor import PositionAdvice
-from ..sentiment_cycle import MarketSentiment, ThemeCycleStatus
+from ..sentiment_cycle import MarketSentiment, ThemeCycleStatus, compute_sentiment_score
 from ..theme_radar import ThemeSignal
 from .ladder_builder import build_ladder_payload, normalize_seal_hhmmss
 
@@ -50,9 +50,9 @@ def load_market_series_tail(up_to_date: str, limit: int = 30) -> list[dict[str, 
     if not MARKET_STATS_PATH.exists():
         return []
     df = pd.read_parquet(MARKET_STATS_PATH).sort_values("trade_date")
-    df = df[(df["zt_count"] > 0) & (df["trade_date"] <= up_to_date)].tail(limit)
+    df = df[(df["zt_count"] > 0) & (df["trade_date"] <= up_to_date)].tail(limit).reset_index(drop=True)
     out: list[dict[str, Any]] = []
-    for _, r in df.iterrows():
+    for idx_i, r in df.iterrows():
         zt = int(r["zt_count"])
         dt_cnt = int(r["dt_count"])
         max_lb = int(r["max_lb"])
@@ -61,14 +61,11 @@ def load_market_series_tail(up_to_date: str, limit: int = 30) -> list[dict[str, 
         prev_avg = float(r["prev_zt_avg_pct"]) if pd.notna(r.get("prev_zt_avg_pct")) else 0.0
         promo_1to2 = float(r["promo_rate_1to2_pct"]) if pd.notna(r.get("promo_rate_1to2_pct")) else 0.0
         promo_high = float(r["promo_rate_high_pct"]) if pd.notna(r.get("promo_rate_high_pct")) else 0.0
-
-        s_zt = min(28.0, max(0.0, (zt / 120.0) * 28.0))
-        s_lb = min(22.0, max(0.0, (max_lb / 7.0) * 14.0 + (multi_lb / 25.0) * 8.0))
-        s_prem = min(22.0, max(0.0, ((prev_avg + 3.0) / 9.0) * 22.0))
-        s_pro = min(20.0, max(0.0, (promo_1to2 / 35.0) * 14.0 + (promo_high / 50.0) * 6.0))
-        s_zb = min(8.0, max(0.0, ((45.0 - zb_rate) / 35.0) * 8.0))
-        p_dt = min(35.0, max(0.0, dt_cnt * 0.75))
-        score = round(min(100.0, max(0.0, s_zt + s_lb + s_prem + s_pro + s_zb - p_dt)), 1)
+        prev_row = df.iloc[idx_i - 1] if idx_i > 0 else None
+        score = compute_sentiment_score(r, prev_row)
+        prev_first = float(r["prev_zt_first_avg_pct"]) if ("prev_zt_first_avg_pct" in r.index and pd.notna(r["prev_zt_first_avg_pct"])) else None
+        prev_high = float(r["prev_zt_high_avg_pct"]) if ("prev_zt_high_avg_pct" in r.index and pd.notna(r["prev_zt_high_avg_pct"])) else None
+        prev_sev = int(r["prev_zt_severe_loss_count"]) if ("prev_zt_severe_loss_count" in r.index and pd.notna(r["prev_zt_severe_loss_count"])) else None
 
         out.append(
             {
@@ -83,6 +80,9 @@ def load_market_series_tail(up_to_date: str, limit: int = 30) -> list[dict[str, 
                 "promo_rate_1to2_pct": round(promo_1to2, 1) if pd.notna(r.get("promo_rate_1to2_pct")) else None,
                 "promo_rate_high_pct": round(promo_high, 1) if pd.notna(r.get("promo_rate_high_pct")) else None,
                 "prev_zt_avg_pct": round(prev_avg, 2) if pd.notna(r.get("prev_zt_avg_pct")) else None,
+                "prev_zt_first_avg_pct": round(prev_first, 2) if prev_first is not None else None,
+                "prev_zt_high_avg_pct": round(prev_high, 2) if prev_high is not None else None,
+                "prev_zt_severe_loss_count": prev_sev,
                 "market_median_pct": round(float(r["market_median_pct"]), 2) if pd.notna(r.get("market_median_pct")) else None,
                 "market_avg_pct": round(float(r["market_avg_pct"]), 2) if pd.notna(r.get("market_avg_pct")) else None,
                 "score": score,
@@ -410,6 +410,11 @@ def build_daily_payload(
                 round(float(m["prev_zt_avg_pct"]) - float(prev_row["prev_zt_avg_pct"]), 2)
                 if prev_row.get("prev_zt_avg_pct") is not None else None
             ),
+            "prev_zt_high_avg_delta_pct": (
+                round(float(m["prev_zt_high_avg_pct"]) - float(prev_row["prev_zt_high_avg_pct"]), 2)
+                if (m.get("prev_zt_high_avg_pct") is not None and prev_row.get("prev_zt_high_avg_pct") is not None)
+                else None
+            ),
             "promo_1to2_delta_pct": (
                 round(float(m["promo_rate_1to2_pct"]) - float(prev_row["promo_rate_1to2_pct"]), 1)
                 if prev_row.get("promo_rate_1to2_pct") is not None else None
@@ -486,6 +491,7 @@ def build_daily_payload(
             else []
         ),
         "emerging_candidates": emerging_candidates,
+        "naming_clues": broad_refs.get("naming_clues") or [],
         "uncovered_zt_stocks": ladder_payload.get("uncovered_zt_stocks", []),
     }
 

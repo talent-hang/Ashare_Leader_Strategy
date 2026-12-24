@@ -11,17 +11,47 @@
     if (dom.datePickerWeekday) dom.datePickerWeekday.textContent = utils.formatCnWeekday(state.currentDate);
 
     const idx = state.manifest.findIndex(x => x.trade_date === state.currentDate);
-    dom.prevDayBtn.disabled = idx < 0 || idx >= state.manifest.length - 1;
-    dom.nextDayBtn.disabled = idx <= 0;
+    const disablePrev = idx < 0 || idx >= state.manifest.length - 1;
+    const disableNext = idx <= 0;
+    dom.prevDayBtn.disabled = disablePrev;
+    dom.nextDayBtn.disabled = disableNext;
+    if (dom.dockPrevDayBtn) dom.dockPrevDayBtn.disabled = disablePrev;
+    if (dom.dockNextDayBtn) dom.dockNextDayBtn.disabled = disableNext;
 
     if (idx >= 0) {
       dom.mdLink.href = `${App.RESULTS_BASE}/${state.manifest[idx].md_path}`;
     }
     if (state.currentData) {
       const ms = state.currentData.market_sentiment;
-      dom.stageBadge.className = "badge " + utils.stageClass(ms.stage);
-      dom.stageBadge.textContent = `${ms.stage} · 温度 ${ms.score}/100`;
+      dom.stageBadge.className = "badge header-stage-badge " + utils.stageClass(ms.stage);
+      dom.stageBadge.textContent = `${ms.stage} · 温度 ${Number(ms.score || 0).toFixed(1)}/100`;
     }
+  }
+
+  function computeFocusMetaMap(themes) {
+    const candidates = [];
+    (themes || []).forEach(t => {
+      if (!t || !t.concept) return;
+      if (t.stage === "退潮期" || t.stage === "观察期") return;
+      const roles = new Set((t.cards || []).map(c => c && c.role).filter(Boolean));
+      const hasCoreTrio = roles.has("连板总龙头") && roles.has("趋势中军") && roles.has("日内先锋");
+      const zt = Number(t.zt_count || 0);
+      const ratio = Number(t.zt_ratio_pct || 0);
+      const maxLb = Number(t.max_lb || 0);
+      if (hasCoreTrio && zt >= 8 && ratio >= 5.0) {
+        const stageBoost = (t.stage === "发酵期" || t.stage === "高潮期" || t.stage === "启动期") ? 2 : 0;
+        const score = zt * 0.5 + ratio * 2.0 + maxLb * 3.0 + stageBoost;
+        candidates.push({
+          concept: t.concept,
+          score,
+          tip: `重点关注：涨停${zt}家 · 密度${ratio.toFixed(1)}% · 龙/军/先梯队齐备`,
+        });
+      }
+    });
+    candidates.sort((a, b) => b.score - a.score);
+    const map = {};
+    candidates.slice(0, 2).forEach(item => { map[item.concept] = item.tip; });
+    return map;
   }
 
   function computeRolesContext(D) {
@@ -29,6 +59,7 @@
     const conceptKeyMap = {};
     const themeCodeSets = {};
     const watchSet = new Set(D.watch_concepts || []);
+    const focusMetaMap = computeFocusMetaMap(D.themes || []);
 
     (D.themes || []).forEach(t => {
       const key = "theme:" + t.concept;
@@ -41,6 +72,8 @@
         reasons: t.reasons || [],
         cards: t.cards || [],
         isEbb: false,
+        isFocus: !!focusMetaMap[t.concept],
+        focusTip: focusMetaMap[t.concept] || "",
       });
       conceptKeyMap[t.concept] = key;
       themeCodeSets[t.concept] = new Set((t.cards || []).map(c => c.code));
@@ -57,6 +90,8 @@
           reasons: em.reasons || [],
           cards: em.cards,
           isEbb: true,
+          isFocus: false,
+          focusTip: "",
         });
         conceptKeyMap[em.concept] = key;
         themeCodeSets[em.concept] = new Set(em.cards.map(c => c.code));
@@ -176,6 +211,7 @@
       hasClusters: !!(D.clusters && D.clusters.length),
       hasEbb: !!(D.ebb_mainlines && D.ebb_mainlines.length),
       watchSet,
+      focusMetaMap,
       conceptKeyMap,
       themeCodeSets,
       intradayMap,
@@ -204,6 +240,7 @@
       themes: D.themes || [],
       ebbMainlines: D.ebb_mainlines || [],
       watchConcepts: D.watch_concepts,
+      focusMetaMap: ctx.focusMetaMap,
       starredCodes: state.starredCodes,
     });
     const themesHtml = sections.renderThemesSection(D, ctx);
@@ -572,7 +609,13 @@
 
   function renderCalendar() {
     if (!dom.calendarPopover) return;
-    const availSet = new Set(state.manifest.map(m => m.trade_date));
+    const entryByDate = new Map(state.manifest.map(m => [m.trade_date, m]));
+    const shortStage = (st) => {
+      const s = String(st || "").trim();
+      if (!s) return "";
+      if (s.includes("混沌")) return "混沌";
+      return s.replace(/期$/, "").slice(0, 2);
+    };
     if (state.calYear === null || state.calMonth === null) {
       const ref = state.currentDate || (state.manifest[0] && state.manifest[0].trade_date) || "2026-12-01";
       state.calYear = Number(ref.slice(0, 4));
@@ -585,9 +628,24 @@
     for (let i = 0; i < startOffset; i++) cellsHtml += `<span class="cal-day empty"></span>`;
     for (let day = 1; day <= daysInMonth; day++) {
       const ds = `${state.calYear}-${String(state.calMonth + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
-      const hasData = availSet.has(ds);
+      const entry = entryByDate.get(ds);
+      const hasData = !!entry;
       const cls = `cal-day ${hasData ? "has-data" : ""} ${ds === state.currentDate ? "selected" : ""}`;
-      cellsHtml += `<button type="button" class="${cls}" ${hasData ? `data-cal-date="${ds}"` : "disabled"}>${day}${hasData ? '<i class="cal-dot"></i>' : ""}</button>`;
+      if (hasData) {
+        const stFull = entry.market_stage || "";
+        const stLabel = shortStage(stFull);
+        const scTxt = (entry.score !== undefined && entry.score !== null && !Number.isNaN(Number(entry.score)))
+          ? Number(entry.score).toFixed(1)
+          : "";
+        const stCls = utils.stageClass(stFull);
+        const tip = `${ds}${stFull ? ` · ${stFull}` : ""}${scTxt ? ` · ${scTxt}分` : ""}`;
+        const tagHtml = (stLabel || scTxt)
+          ? `<span class="cal-stage-tag ${stCls}">${stLabel ? `<span class="cal-st-name">${stLabel}</span>` : ""}${scTxt ? `<span class="cal-st-score">${scTxt}分</span>` : ""}</span>`
+          : '<i class="cal-dot"></i>';
+        cellsHtml += `<button type="button" class="${cls}" data-cal-date="${ds}" title="${tip}"><span class="cal-num">${day}</span>${tagHtml}</button>`;
+      } else {
+        cellsHtml += `<button type="button" class="${cls}" disabled><span class="cal-num">${day}</span></button>`;
+      }
     }
 
     dom.calendarPopover.innerHTML = `
@@ -598,7 +656,7 @@
       </div>
       <div class="cal-weekdays"><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span></div>
       <div class="cal-days">${cellsHtml}</div>
-      <div class="cal-legend"><span>• 有复盘数据交易日</span><span>共 ${state.manifest.length} 天可选</span></div>
+      <div class="cal-legend"><span>日期下标注温度档位与分数</span><span>共 ${state.manifest.length} 天可选</span></div>
     `;
 
     dom.calendarPopover.querySelectorAll("[data-cal-nav]").forEach(btn => {
@@ -639,9 +697,59 @@
     }
   }
 
-  async function selectDate(targetDate) {
+  const SECTION_ANCHORS = [
+    { id: "sec-overview", fallbackId: "sec-overview" },
+    { id: "sub-conclusion", fallbackId: "sec-overview" },
+    { id: "sub-index", fallbackId: "sec-overview" },
+    { id: "sub-emotion", fallbackId: "sec-overview" },
+    { id: "sec-themes", fallbackId: "sec-themes" },
+    { id: "sub-clusters", fallbackId: "sec-themes" },
+    { id: "sub-theme-table", fallbackId: "sec-themes" },
+    { id: "sub-old-potential", fallbackId: "sec-themes" },
+    { id: "sec-ladder", fallbackId: "sec-ladder" },
+    { id: "rolesSection", fallbackId: "rolesSection" },
+  ];
+
+  function getCurScrollY() {
+    return window.scrollY || window.pageYOffset || (document.documentElement && document.documentElement.scrollTop) || 0;
+  }
+
+  function captureViewportAnchor() {
+    const scrollY = getCurScrollY();
+    if (scrollY < 40) return null;
+    let best = null;
+    for (const item of SECTION_ANCHORS) {
+      const el = document.getElementById(item.id);
+      if (!el || typeof el.getBoundingClientRect !== "function") continue;
+      const top = el.getBoundingClientRect().top;
+      if (top <= 140) {
+        best = { id: item.id, fallbackId: item.fallbackId, top, scrollY };
+      }
+    }
+    return best || { id: "", fallbackId: "", top: 0, scrollY };
+  }
+
+  function restoreViewportAnchor(anchor) {
+    if (!anchor) return;
+    const el = (anchor.id && document.getElementById(anchor.id))
+      || (anchor.fallbackId && document.getElementById(anchor.fallbackId))
+      || null;
+    const curY = getCurScrollY();
+    let targetY = anchor.scrollY || 0;
+    if (el && typeof el.getBoundingClientRect === "function") {
+      targetY = Math.max(0, el.getBoundingClientRect().top + curY - (anchor.top || 0));
+    }
+    if (typeof window.scrollTo === "function") window.scrollTo(0, targetY);
+    if (document.documentElement) document.documentElement.scrollTop = targetY;
+    if (typeof window.onscroll === "function") window.onscroll();
+    else syncBackToTopVisibility();
+  }
+
+  async function selectDate(targetDate, opts) {
     const entry = state.manifest.find(x => x.trade_date === targetDate) || state.manifest[0];
     if (!entry) return;
+    const preserveSection = !!(opts && opts.preserveSection);
+    const anchor = preserveSection ? captureViewportAnchor() : null;
     state.currentDate = entry.trade_date;
     if (dom.datePickerText) dom.datePickerText.textContent = state.currentDate;
     if (dom.datePickerWeekday) dom.datePickerWeekday.textContent = utils.formatCnWeekday(state.currentDate);
@@ -671,6 +779,12 @@
       state.currentData = reportData;
       updateHeaderControls();
       renderDashboard();
+      if (anchor) {
+        restoreViewportAnchor(anchor);
+        if (typeof requestAnimationFrame === "function") {
+          requestAnimationFrame(() => restoreViewportAnchor(anchor));
+        }
+      }
       try {
         const url = new URL(window.location.href);
         const latestDate = state.manifest[0] && state.manifest[0].trade_date;
@@ -692,9 +806,23 @@
         const isOpen = dom.themeDockMenu.style.display === "flex" || dom.themeDockMenu.style.display === "block";
         if (isOpen) closeThemeDockMenu();
         else {
+          if (App.calc) App.calc.close();
           dom.themeDockMenu.style.display = "flex";
           if (typeof dom.themeDockBtn.setAttribute === "function") dom.themeDockBtn.setAttribute("aria-expanded", "true");
         }
+      };
+    }
+    if (App.calc) App.calc.init({ onBeforeOpen: closeThemeDockMenu });
+    if (dom.dockPrevDayBtn) {
+      dom.dockPrevDayBtn.onclick = () => {
+        const idx = state.manifest.findIndex(x => x.trade_date === state.currentDate);
+        if (idx >= 0 && idx + 1 < state.manifest.length) selectDate(state.manifest[idx + 1].trade_date, { preserveSection: true });
+      };
+    }
+    if (dom.dockNextDayBtn) {
+      dom.dockNextDayBtn.onclick = () => {
+        const idx = state.manifest.findIndex(x => x.trade_date === state.currentDate);
+        if (idx > 0) selectDate(state.manifest[idx - 1].trade_date, { preserveSection: true });
       };
     }
     if (dom.themeDockMenu && typeof dom.themeDockMenu.querySelectorAll === "function") {
@@ -733,11 +861,13 @@
       document.addEventListener("click", (e) => {
         if (dom.datePickerWrap && e && e.target && typeof dom.datePickerWrap.contains === "function" && !dom.datePickerWrap.contains(e.target)) closeCalendar();
         if (dom.themeDockWrap && e && e.target && typeof dom.themeDockWrap.contains === "function" && !dom.themeDockWrap.contains(e.target)) closeThemeDockMenu();
+        if (dom.calcDockWrap && e && e.target && typeof dom.calcDockWrap.contains === "function" && !dom.calcDockWrap.contains(e.target) && App.calc) App.calc.close();
       });
       document.addEventListener("keydown", (e) => {
         if (e && e.key === "Escape") {
           closeCalendar();
           closeThemeDockMenu();
+          if (App.calc) App.calc.close();
           interactions.hideHelpPopover();
           if (dom.ladderHoverCard) dom.ladderHoverCard.style.display = "none";
           const idxCard = document.getElementById("indexHoverCard");

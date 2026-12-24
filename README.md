@@ -35,11 +35,12 @@ AShare_Leader_Cycle/
 │   │   ├── taxonomy_rules.py           # 读取 theme_taxonomy.yaml 规则与相关性权重计算
 │   │   ├── concept_fetcher.py          # F10 概念、东财热词与同花顺元数据抓取/缓存
 │   │   ├── taxonomy.py                 # 细分概念与申万三级行业聚合（含规则/抓取门面重导出）
-│   │   ├── market_indices.py           # 核心指数日线四级兜底、ths883418 微盘股抓取与多周期指数 K 线包更新
+│   │   ├── market_indices.py           # 核心指数日线四级兜底与多周期指数 K 线包更新
+│   │   ├── ths_micro.py                # 同花顺微盘股指数（ths883418）日线/分时抓取与昨收辅助
 │   │   ├── market_stats.py             # 热点行业、阶段二分时清单与每日情绪序列更新
 │   │   ├── stock_klines.py             # 个股多周期 K 线抓取缓存（5m/15m/60m/日线）及单份 stock_klines.js 输出
 │   │   ├── stage1_daily.py             # 阶段一盘后日级生态与指数多周期 K 线主控
-│   │   ├── stage2_intraday.py          # 阶段二局部按需 1 分钟分时采集、合并与天梯 K 线补齐
+│   │   ├── stage2_intraday.py          # 阶段二局部按需 1 分钟分时采集与合并
 │   │   └── utils.py                    # 网络连通性检查、重试封装、代码标准化与数据落盘
 │   ├── theme_radar.py                  # 主线雷达（8 大主线簇 + 精准细分题材 + 老主线退潮 + 潜力新题材）
 │   ├── sentiment_cycle.py              # 双层情绪周期引擎（全市场 7 阶段 + 单主线 5 阶段）
@@ -54,14 +55,17 @@ AShare_Leader_Cycle/
 │
 ├── web/                                # 独立前端复盘看板（一～四核心板块，支持 HTTP 与 file:// 双模式）
 │   ├── index.html                      # 单页复盘看板入口（日期切换、深浅主题、目录导航）
-│   ├── assets/css/app.css              # 看板样式表
+│   ├── assets/css/
+│   │   ├── base.css                    # 主题变量、全局布局、顶部栏、徽章与 KPI 卡片样式
+│   │   └── sections.css                # 板块、图表、天梯、联动叠加图、悬浮卡与弹窗样式
 │   ├── assets/js/
 │   │   ├── core.js                     # 共享状态、DOM 引用、格式化工具与双模式/按需 K 线加载
 │   │   ├── charts_base.js              # 通用 SVG 折线/K 线面板、悬浮卡定位与十字线交互
 │   │   ├── sections/overview.js        # 一、大盘总览、30 日演变、核心指数迷你 K 线与多周期悬浮卡
 │   │   ├── sections/ladder.js          # 二、连板天梯图、首板模式切换与个股多周期 K 线悬浮卡
 │   │   ├── sections/themes.js          # 三、主线题材簇、精准细分排行、老主线退潮与潜力新题材参考
-│   │   ├── sections/roles_modal.js     # 四、级联筛选、题材内多股分时联动叠加图、明细表与放大弹窗
+│   │   ├── sections/linkage_panel.js   # 四、题材内多股分时联动叠加图与上涨顺序时间轴
+│   │   ├── sections/roles_modal.js     # 四、级联筛选、角色明细表与 7 周期交互放大弹窗
 │   │   └── app.js                      # 主协调器、日历/主题控制与页面生命周期引导
 │   └── server.py                       # 多线程本地 HTTP 服务（额外提供 /api/stock_kline 按需读取 kline_cache）
 │

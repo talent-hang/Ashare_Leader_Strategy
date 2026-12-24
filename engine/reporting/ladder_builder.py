@@ -148,7 +148,8 @@ def build_ladder_payload(
         if code6 in theme_core_ovr.get(target_theme, set()):
             return True
         aliases = alias_by_theme.get(target_theme, {canonical_concept_name(target_theme)})
-        if not (raw_cset & aliases):
+        eff_aliases = {a for a in aliases if code6 not in theme_excl_ovr.get(a, set())}
+        if not eff_aliases or not (raw_cset & eff_aliases):
             return False
         if target_theme in TECH_AFFINITY_CONCEPTS:
             h_list = _parse_hot_concepts_list(row.get("hot_concepts"))

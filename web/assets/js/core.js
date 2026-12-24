@@ -66,6 +66,16 @@
     themeDockBtn: document.getElementById("themeDockBtn"),
     themeDockIcon: document.getElementById("themeDockIcon"),
     themeDockMenu: document.getElementById("themeDockMenu"),
+    calcDockWrap: document.getElementById("calcDockWrap"),
+    calcDockBtn: document.getElementById("calcDockBtn"),
+    calcDockPanel: document.getElementById("calcDockPanel"),
+    calcCloseBtn: document.getElementById("calcCloseBtn"),
+    calcDisplay: document.getElementById("calcDisplay"),
+    calcExpr: document.getElementById("calcExpr"),
+    calcVal: document.getElementById("calcVal"),
+    calcGrid: document.getElementById("calcGrid"),
+    dockPrevDayBtn: document.getElementById("dockPrevDayBtn"),
+    dockNextDayBtn: document.getElementById("dockNextDayBtn"),
   };
 
   function toggleStarCode(code) {
@@ -90,12 +100,20 @@
 
   function stageClass(stage) {
     if (!stage) return "stage-chaos";
-    if (stage.includes("高潮")) return "stage-climax";
-    if (stage.includes("发酵")) return "stage-ferment";
-    if (stage.includes("启动")) return "stage-startup";
-    if (stage.includes("分化")) return "stage-diverge";
-    if (stage.includes("退潮")) return "stage-ebb";
-    if (stage.includes("冰点")) return "stage-ice";
+    const s = String(stage).trim();
+    // 大盘五档温度渐变色：冰点(最绿) -> 低迷(黄绿) -> 活跃(金黄) -> 火热(橙) -> 高潮(最红)
+    if (s === "冰点") return "stage-temp-ice";
+    if (s === "低迷") return "stage-temp-slump";
+    if (s === "活跃") return "stage-temp-active";
+    if (s === "火热") return "stage-temp-hot";
+    if (s === "高潮") return "stage-temp-climax";
+    // 细分题材生命周期：启动期/发酵期/高潮期/分化期/退潮期
+    if (s.includes("高潮")) return "stage-climax";
+    if (s.includes("发酵")) return "stage-ferment";
+    if (s.includes("启动")) return "stage-startup";
+    if (s.includes("分化")) return "stage-diverge";
+    if (s.includes("退潮")) return "stage-ebb";
+    if (s.includes("冰点")) return "stage-ice";
     return "stage-chaos";
   }
 

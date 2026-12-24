@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -54,8 +55,19 @@ class IntradayProfile:
     next_day_abort_rule: str = "-"
 
 
+def _infer_bar_minutes(df: pd.DataFrame) -> int:
+    """根据相邻 K 线时间差中位数判断分时颗粒度（1 分钟或 5 分钟）。"""
+    if df is None or len(df) < 2:
+        return 1
+    diffs = df["datetime"].diff().dt.total_seconds().dropna() / 60.0
+    pos = diffs[(diffs > 0) & (diffs <= 60.0)]
+    if pos.empty:
+        return 1
+    return 5 if float(pos.median()) >= 4.0 else 1
+
+
 class IntradayContext:
-    """单日 1 分钟分时内存索引（一次加载全天 Parquet，O(1) 查询任意标的与参考指数）。"""
+    """单日分时内存索引（优先加载 1 分钟，历史回补自动兜底 5 分钟 Parquet）。"""
 
     def __init__(self, trade_date: str) -> None:
         self.trade_date = trade_date
@@ -66,7 +78,11 @@ class IntradayContext:
     def _load(self) -> None:
         idir = DAILY_INTRADAY_DIR / self.trade_date
         s_path = idir / "all_stocks_1m.parquet"
+        if not s_path.exists():
+            s_path = idir / "all_stocks_5m.parquet"
         i_path = idir / "all_indices_1m.parquet"
+        if not i_path.exists():
+            i_path = idir / "all_indices_5m.parquet"
 
         if s_path.exists():
             sdf = pd.read_parquet(s_path)
@@ -90,15 +106,16 @@ class IntradayContext:
         sym = to_prefixed_symbol(code_or_symbol)
         if sym in self.stocks:
             return self.stocks[sym]
-        # 若合并表未含，尝试单票文件兜底（兼容关闭碎片清理时）
-        p = DAILY_INTRADAY_DIR / self.trade_date / "stocks" / f"{sym}.parquet"
-        if p.exists():
-            df = pd.read_parquet(p)
-            if not df.empty:
-                df["datetime"] = pd.to_datetime(df["datetime"])
-                df = df.sort_values("datetime").reset_index(drop=True)
-                self.stocks[sym] = df
-                return df
+        # 若合并表未含，尝试单票文件兜底（兼容 1m / 5m 碎片目录）
+        for subdir in ("stocks", "stocks_5m"):
+            p = DAILY_INTRADAY_DIR / self.trade_date / subdir / f"{sym}.parquet"
+            if p.exists():
+                df = pd.read_parquet(p)
+                if not df.empty:
+                    df["datetime"] = pd.to_datetime(df["datetime"])
+                    df = df.sort_values("datetime").reset_index(drop=True)
+                    self.stocks[sym] = df
+                    return df
         return pd.DataFrame()
 
     def get_ref_index_df(self, code: str) -> pd.DataFrame:
@@ -130,8 +147,10 @@ def _calc_index_resonance(
     win_start = min(start_dt, end_dt - pd.Timedelta(minutes=12))
     sub = idx_df[(idx_df["datetime"] >= win_start) & (idx_df["datetime"] <= end_dt)]
     if len(sub) < 2:
-        # 一字/秒板场景，对比全天早盘前 15 分钟大盘走势
-        sub = idx_df.head(15)
+        # 一字/秒板场景，对比全天早盘前 15 分钟大盘走势（同时兼容 1m 与 5m 分时）
+        sub = idx_df[idx_df["datetime"].dt.strftime("%H%M") <= "0945"]
+        if len(sub) < 2:
+            sub = idx_df.head(3)
     if len(sub) < 2:
         return "独立运行", None
 
@@ -297,16 +316,22 @@ def analyze_stock_intraday(
     close_pct = round((close_last / prev_close - 1.0) * 100.0, 2)
     amplitude_pct = round((high_p - low_p) / prev_close * 100.0, 2)
 
-    # 成交额分布：全天、前 3 分钟、上午、尾盘 30 分钟
+    # 成交额分布：全天、前 3 分钟（仅 1m 分时精确可用）、上午、尾盘 30 分钟
+    bar_mins = _infer_bar_minutes(df)
     amt = df["amount"].fillna(0.0).astype(float)
     vol = df["volume"].fillna(0.0).astype(float)
     total_amt = float(amt.sum())
 
-    open_3m_amt = float(amt.iloc[:3].sum())
-    open_3m_yi = round(open_3m_amt / 1e8, 2)
-    open_3m_ratio = round(open_3m_amt / total_amt * 100.0, 1) if total_amt > 0 else 0.0
-
     hhmm = df["datetime"].dt.strftime("%H%M")
+    if bar_mins <= 3:
+        m3_mask = hhmm <= "0933"
+        open_3m_amt = float(amt[m3_mask].sum()) if m3_mask.any() else float(amt.iloc[:3].sum())
+        open_3m_yi: float | None = round(open_3m_amt / 1e8, 2)
+        open_3m_ratio: float | None = round(open_3m_amt / total_amt * 100.0, 1) if total_amt > 0 else 0.0
+    else:
+        open_3m_yi = None
+        open_3m_ratio = None
+
     am_mask = hhmm <= "1130"
     tail_mask = hhmm >= "1430"
     am_ratio = round(float(amt[am_mask].sum()) / total_amt * 100.0, 1) if total_amt > 0 else 0.0
@@ -328,13 +353,18 @@ def analyze_stock_intraday(
     if 50.0 < median_ratio < 150.0:
         vwap = vwap / 100.0
     above_vwap_ratio = round(float((df["close"].values >= vwap - 1e-4).mean()) * 100.0, 1)
+    if is_limit_down and amplitude_pct <= 0.05:
+        above_vwap_ratio = 0.0
     close_vs_vwap = round((close_last / float(vwap[-1]) - 1.0) * 100.0, 2) if vwap[-1] > 0 else 0.0
 
-    # 涨停封板节奏与回撤硬度
+    # 涨停封板节奏与回撤硬度（仅针对涨停或日内曾冲高触板标的，避免一字跌停出现虚假“触板回撤+0.0%”）
+    can_track_touch = is_limit_up or (
+        not is_limit_down and close_pct > -4.0 and high_pct >= (15.0 if is_20cm else 8.0)
+    )
     limit_tol = close_last * 0.9985 if is_limit_up else high_p * 0.9985
-    touch_mask = df["high"] >= limit_tol
-    sealed_mask = df["close"] >= limit_tol
-    sealed_minutes = int(sealed_mask.sum()) if is_limit_up else 0
+    touch_mask = (df["high"] >= limit_tol) if can_track_touch else pd.Series(False, index=df.index)
+    sealed_mask = (df["close"] >= limit_tol) if is_limit_up else pd.Series(False, index=df.index)
+    sealed_minutes = int(sealed_mask.sum()) * bar_mins if is_limit_up else 0
 
     if touch_mask.any():
         first_touch_idx = int(touch_mask.idxmax())
@@ -344,14 +374,14 @@ def analyze_stock_intraday(
         before_df = df.iloc[: first_touch_idx + 1]
         low_before_idx = int(before_df["low"].idxmin())
         pullup_start_dt = df["datetime"].iloc[low_before_idx]
-        pullup_minutes = max(1, first_touch_idx - low_before_idx + 1)
+        pullup_minutes = max(bar_mins, (first_touch_idx - low_before_idx + 1) * bar_mins)
 
         # 触板后的最大回撤幅度（越接近 0 说明封板越硬/开板承接越强）
         after_df = df.iloc[first_touch_idx:]
         min_after = float(after_df["low"].min())
         max_retrace = round((min_after / high_p - 1.0) * 100.0, 2) if high_p > 0 else 0.0
     else:
-        first_touch_dt = df["datetime"].iloc[-1]
+        first_touch_dt = df["datetime"].iloc[0] if is_limit_down else df["datetime"].iloc[-1]
         pullup_start_dt = df["datetime"].iloc[0]
         first_touch_str = "-"
         pullup_minutes = None
@@ -364,7 +394,8 @@ def analyze_stock_intraday(
     )
 
     # 精准识别分时形态
-    seal_hhmm = first_seal_time[:4] if len(first_seal_time) >= 4 else first_touch_str.replace(":", "")
+    seal_digits = re.sub(r"\D", "", first_seal_time or "")
+    seal_hhmm = seal_digits[:4] if len(seal_digits) >= 4 else first_touch_str.replace(":", "")
     if is_limit_down or close_pct <= -5.0:
         pattern = "水下破位/核按钮"
     elif is_limit_up:
@@ -518,7 +549,7 @@ def build_intraday_sparkline(
 
     closes = df["close"].astype(float).values
     vols = vol.values
-    step_n = max(1, step)
+    step_n = 1 if _infer_bar_minutes(df) >= 4 else max(1, step)
     idxs = list(range(0, len(df), step_n))
     if idxs[-1] != len(df) - 1:
         idxs.append(len(df) - 1)
@@ -580,7 +611,8 @@ def build_index_sparklines(
             prev_c = float(idf["open"].iloc[0])
         if prev_c <= 0:
             continue
-        idxs = list(range(0, len(idf), max(1, step)))
+        step_n = 1 if _infer_bar_minutes(idf) >= 4 else max(1, step)
+        idxs = list(range(0, len(idf), step_n))
         if idxs[-1] != len(idf) - 1:
             idxs.append(len(idf) - 1)
         series_map: dict[str, float] = {}

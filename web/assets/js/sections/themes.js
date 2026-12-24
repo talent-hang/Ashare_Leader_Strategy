@@ -107,7 +107,7 @@
   App.sections.renderThemesSection = function (D, ctx) {
     const { stageClass } = App.utils;
     const { activeThemeKey } = App.state;
-    const { hasClusters, hasEbb, watchSet, conceptKeyMap, intradayMap } = ctx;
+    const { hasClusters, hasEbb, watchSet, focusMetaMap = {}, conceptKeyMap, intradayMap } = ctx;
 
     const stockMetaByName = {};
     ((D.ladder && D.ladder.levels) || []).forEach(lvl => {
@@ -195,6 +195,7 @@
                   <td>
                     <div class="theme-name-cell">
                       <b>${t.concept}</b>
+                      ${focusMetaMap[t.concept] ? `<span class="tag tag-focus" title="${focusMetaMap[t.concept]}">重点关注</span>` : ""}
                       ${watchSet.has(t.concept) ? `<span class="tag tag-watch">★ 关注</span>` : ""}
                     </div>
                   </td>

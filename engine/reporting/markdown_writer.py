@@ -46,15 +46,19 @@ def render_daily_markdown(
     has_intraday: bool,
 ) -> str:
     m = ms.metrics
+    first_p_s = f"{m['prev_zt_first_avg_pct']:+.2f}%" if m.get("prev_zt_first_avg_pct") is not None else "-"
+    high_p_s = f"{m['prev_zt_high_avg_pct']:+.2f}%" if m.get("prev_zt_high_avg_pct") is not None else "-"
+    sev_cnt = m.get("prev_zt_severe_loss_count")
+    sev_s = f" ｜ 重伤大面(≤-7%) `{sev_cnt}` 家" if sev_cnt is not None else ""
     lines: list[str] = [
         f"# A 股短线龙头战法盘后复盘报告（{trade_date}）",
         "",
-        "## 一、全市场情绪周期与仓位纪律",
+        "## 一、大盘情绪温度与仓位纪律",
         "",
-        f"- **全市场周期阶段**：**{ms.stage}**（情绪温度：**{ms.score} / 100**）",
+        f"- **大盘温度档位**：**{ms.stage}**（情绪温度：**{ms.score} / 100**）",
         f"- **大盘与量能**：上证 `{m['sh_pct_chg']:+.2f}%` ｜ 创业板 `{m['cyb_pct_chg']:+.2f}%` ｜ 两市成交 `{m['sh_sz_amount_yi']:.0f} 亿`（环比 `{m['amount_delta_pct']:+.1f}%`）",
         f"- **涨跌停生态**：涨停 `{m['zt_count']}` ｜ 炸板 `{m['zb_count']}`（炸板率 `{m['zb_rate_pct']:.1f}%`）｜ 跌停 `{m['dt_count']}` ｜ 最高连板 `{m['max_lb']} 板`（连板 `{m['multi_lb_count']}` 家）",
-        f"- **赚钱与延续性**：昨涨停今日均溢价 `{m['prev_zt_avg_pct']:+.2f}%` ｜ 一进二晋级率 `{m['promo_rate_1to2_pct']:.1f}%` ｜ 高位连板晋级率 `{m['promo_rate_high_pct']:.1f}%`",
+        f"- **赚钱与延续性**：昨涨停今日均溢价 `{m['prev_zt_avg_pct']:+.2f}%`（首板 `{first_p_s}` / 连板高标 `{high_p_s}`）｜ 一进二晋级率 `{m['promo_rate_1to2_pct']:.1f}%` ｜ 高位连板晋级率 `{m['promo_rate_high_pct']:.1f}%`{sev_s}",
         f"- **仓位与风控建议**：总仓位上限 **`{advice.max_total_position_pct}%`** ｜ 单票上限 **`{advice.max_single_position_pct}%`** ｜ 策略姿态：**{advice.stance}**",
         f"  - 优先角色：{'、'.join(advice.allowed_roles)}",
         f"  - 禁忌提醒：{advice.avoid_warning}",
@@ -130,7 +134,8 @@ def render_daily_markdown(
 
     broad_df = broad_refs.get("broad_concepts", pd.DataFrame())
     ind_df = broad_refs.get("industries", pd.DataFrame())
-    if not broad_df.empty or not ind_df.empty or emerging_candidates:
+    naming_clues = broad_refs.get("naming_clues") or []
+    if not broad_df.empty or not ind_df.empty or emerging_candidates or naming_clues:
         lines.extend(["", "### 2.4 大类赛道 / 申万行业参考 & 潜力新题材提示", ""])
         if not broad_df.empty:
             b_items = [
@@ -152,13 +157,21 @@ def render_daily_markdown(
             lines.append(
                 f"- **潜力新题材白名单建议**（未入上述主线/老主线但当日活跃，可按需加入 `collector.yaml` whitelist 或 `theme_overrides.yaml`）：{' ； '.join(e_items)}"
             )
+        if naming_clues:
+            n_items = [
+                f"含「**{c['char']}**」字涨停 {c['zt_count']} 只（跨 {c['industry_count']} 行业：{c['stocks_text']}）"
+                for c in naming_clues
+            ]
+            lines.append(
+                f"- **跨行业命名/暗线嗅探**（未匹配已有虚拟题材，供提前发现生肖/字根/谐音抱团）：{' ； '.join(n_items)}"
+            )
 
     lines.extend(["", "## 三、核心主线角色拆解（含分时形态与主驱动标注）", ""])
     shown_sections: list[tuple[str, ThemeCycleStatus, ThemeRoleAnalysis]] = []
     for cl in clusters[:1]:
         if cl.concept in cluster_roles:
             shown_sections.append((f"{cl.concept}（主线簇）", cluster_cycles[cl.concept], cluster_roles[cl.concept]))
-    for t in themes[:3]:
+    for t in themes[:5]:
         shown_sections.append((t.concept, theme_cycles[t.concept], theme_roles[t.concept]))
 
     for sec_title, tc, ra in shown_sections:

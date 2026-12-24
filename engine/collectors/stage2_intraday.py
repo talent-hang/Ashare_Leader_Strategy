@@ -21,7 +21,6 @@ import pandas as pd
 
 from ..paths import DAILY_INTRADAY_DIR
 from .market_indices import fetch_ths_micro_intraday_df
-from .stock_klines import update_ladder_stock_klines
 from .utils import (
     call_with_retry,
     load_collector_config,
@@ -360,11 +359,6 @@ def run_stage2_intraday(
         empty_or_missing,
         failed,
     )
-
-    try:
-        update_ladder_stock_klines(target_date, force=force, logger=logger)
-    except Exception as exc:
-        logger.warning("生成连板天梯个股多周期 K 线包失败（不影响分时复盘主流程）: %s", exc)
 
     return Stage2Result(
         trade_date=date_dash,

@@ -331,3 +331,67 @@ def enrich_pool_with_taxonomy(
     cols = ["code", "sw1", "sw2", "sw3", "concepts", "precise_concepts", "hot_concepts", "top_hot_concept"]
     use_cols = [c for c in cols if c in tax_df.columns]
     return base.merge(tax_df[use_cols].drop_duplicates(subset=["code"]), on="code", how="left")
+
+
+_SNAPSHOT_COLS = [
+    "code", "sw1", "sw2", "sw3", "concepts", "precise_concepts", "hot_concepts", "top_hot_concept",
+]
+
+
+def extract_snapshot_from_pools(
+    dfs: list[pd.DataFrame],
+    snapshot_date: str,
+) -> pd.DataFrame:
+    """从已落盘的涨停/昨涨停/炸板/跌停池中提取当日冻结的个股热词快照（用于历史回放防前视偏差）。"""
+    chunks: list[pd.DataFrame] = []
+    for df in dfs:
+        if df is None or df.empty or "code" not in df.columns:
+            continue
+        use_cols = [c for c in _SNAPSHOT_COLS if c in df.columns]
+        if "hot_concepts" not in use_cols:
+            continue
+        sub = df[use_cols].copy()
+        sub["code"] = sub["code"].map(normalize_code)
+        chunks.append(sub)
+    if not chunks:
+        return pd.DataFrame()
+    merged = pd.concat(chunks, ignore_index=True)
+    for col in _SNAPSHOT_COLS:
+        if col not in merged.columns:
+            merged[col] = ""
+    merged["_has_hot"] = merged["hot_concepts"].fillna("").astype(str).str.strip() != ""
+    merged = (
+        merged.sort_values(["code", "_has_hot"], ascending=[True, False])
+        .drop_duplicates(subset=["code"])
+        .drop(columns=["_has_hot"])
+        .reset_index(drop=True)
+    )
+    merged["snapshot_date"] = snapshot_date
+    return merged
+
+
+def save_stock_hot_snapshot(
+    snapshot_path,
+    tax_df: pd.DataFrame,
+    snapshot_date: str,
+) -> None:
+    """保存当日上榜股的东财热词与精细分类快照到 data/daily/themes/YYYY-MM-DD/stock_hot_snapshot.parquet。"""
+    if tax_df is None or tax_df.empty or "code" not in tax_df.columns:
+        return
+    cols = [c for c in _SNAPSHOT_COLS if c in tax_df.columns]
+    snap = tax_df[cols].drop_duplicates(subset=["code"]).copy()
+    for col in _SNAPSHOT_COLS:
+        if col not in snap.columns:
+            snap[col] = ""
+    snap["snapshot_date"] = snapshot_date
+    save_dataframe(snap, snapshot_path, export_csv=_should_export_csv())
+
+
+def load_stock_hot_snapshot(snapshot_path) -> pd.DataFrame:
+    """读取指定交易日冻结的个股热词快照。"""
+    if snapshot_path is None or not snapshot_path.exists():
+        return pd.DataFrame()
+    df = pd.read_parquet(snapshot_path)
+    if not df.empty and "code" in df.columns:
+        df["code"] = df["code"].map(normalize_code)
+    return df
